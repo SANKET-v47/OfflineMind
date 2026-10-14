@@ -23,6 +23,7 @@ from offlinemind.core.planner import TaskPlanner, TaskPlan
 from offlinemind.core.agent_loop import AgentExecutor
 from offlinemind.core.verifier import ResponseVerifier
 from offlinemind.security.guardrails import PromptSanitizer, TrustLevel
+from offlinemind.updates.background_harvester import BackgroundKnowledgeHarvester
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class AssistantOrchestrator:
         tool_manager: Optional[ToolManager] = None,
         knowledge_engine: Optional[KnowledgeEngine] = None,
         web_search_enabled: bool = True,
+        enable_background_harvester: bool = True,
     ):
         self.model_mgr = model_manager or ModelManager()
         self.net_mgr = internet_manager or InternetManager()
@@ -52,6 +54,54 @@ class AssistantOrchestrator:
         self.web_search_enabled = web_search_enabled
         self.context_mgr = ContextManager()
         self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr)
+
+        # Background Continuous Self-Updating Harvester
+        self.harvester = None
+        if enable_background_harvester:
+            try:
+                self.harvester = BackgroundKnowledgeHarvester(
+                    internet_manager=self.net_mgr,
+                    vector_store=self.vector_store,
+                    search_provider=self.search_prov,
+                    knowledge_engine=self.ke,
+                )
+                self.harvester.start()
+            except Exception as e:
+                logger.debug("Background harvester initialization skipped: %s", e)
+
+    def _auto_cache_web_results(self, topic: str, results: List[SearchResultItem]) -> None:
+        """Asynchronously updates local vector database with fresh web search snippets."""
+        try:
+            import tempfile
+            from datetime import datetime, timezone
+            for item in results:
+                if not item.snippet or len(item.snippet.strip()) < 30:
+                    continue
+                content = (
+                    f"Title: {item.title}\n"
+                    f"URL: {item.url}\n"
+                    f"Topic: {topic}\n"
+                    f"Cached: {datetime.now(timezone.utc).isoformat()}\n\n"
+                    f"{item.snippet}"
+                )
+                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tmp:
+                    tmp.write(content)
+                    tmp_p = Path(tmp.name)
+                try:
+                    self.vector_store.add_document(
+                        tmp_p,
+                        metadata={
+                            "title": item.title,
+                            "url": item.url,
+                            "topic": topic,
+                            "source_type": "auto_cached_web",
+                        }
+                    )
+                finally:
+                    if tmp_p.exists():
+                        tmp_p.unlink()
+        except Exception as e:
+            logger.debug("Failed to auto-cache web results: %s", e)
 
     def process_query_stream(
         self,
@@ -187,6 +237,30 @@ class AssistantOrchestrator:
                     web_citations = results
                     raw_snippets = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
                     web_context = PromptSanitizer.wrap_with_trust_boundary(raw_snippets, TrustLevel.WEB_CONTENT, "Real-Time Web Results")
+                    import threading
+                    threading.Thread(target=self._auto_cache_web_results, args=(search_query, results), daemon=True).start()
+
+        # Proactive web intelligence: when online, fetch live data for questions touching real-world entities or post-2023 topics
+        if not web_context and self.web_search_enabled and permit_web and self.net_mgr.is_online():
+            post_2023_signals = [
+                "deepseek", "grok", "gemini", "claude", "copilot", "qwen", "mistral",
+                "2024", "2025", "2026", "iphone", "release", "version", "update", "newest",
+                "latest", "today", "yesterday", "current", "recent", "who is", "who won",
+                "news", "price", "specs", "tell me about", "what happened to"
+            ]
+            clean_lower = clean_q.lower()
+            if any(sig in clean_lower for sig in post_2023_signals) and not any(kw in clean_lower for kw in ["calculate", "system info", "what time is it"]):
+                try:
+                    logger.info("Proactively fetching real-time web intelligence for: %s", resolved_q)
+                    results = self.search_prov.search(resolved_q, max_results=3)
+                    if results:
+                        web_citations = results
+                        raw_snippets = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
+                        web_context = PromptSanitizer.wrap_with_trust_boundary(raw_snippets, TrustLevel.WEB_CONTENT, "Real-Time Web Results")
+                        import threading
+                        threading.Thread(target=self._auto_cache_web_results, args=(resolved_q, results), daemon=True).start()
+                except Exception as e:
+                    logger.debug("Proactive web search error: %s", e)
 
         # 7. Check verified local facts from KnowledgeEngine (if configured)
         verified_facts_str = ""
@@ -206,7 +280,8 @@ class AssistantOrchestrator:
             "3. If real-time web search results or document context are provided below, they are your primary source of truth. State the current facts accurately.\n"
             "4. Give short, high-value, and important answers. Avoid rambling, repeating the question, or unnecessary filler words.\n"
             "5. Use clean formatting: bullet points for lists, bolding for key terms, and short paragraphs.\n"
-            "6. Never pretend to have real-time information if offline."
+            "6. The current year is 2026. NEVER claim 'my knowledge cutoff is December 2023' or 'I don't have information after 2023'. Always utilize the verified web intelligence and knowledge base provided below to answer current questions directly.\n"
+            "7. Never pretend to have real-time information if offline."
         )
 
         user_prompt_sections = []

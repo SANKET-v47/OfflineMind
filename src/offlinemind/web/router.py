@@ -36,6 +36,9 @@ class QueryRouter:
         "weather", "forecast", "stock", "stocks", "ticker", "price of",
         "announcement", "released", "release notes", "who won", "breaking",
         "right now", "update on", "live", "trending", "score", "scores",
+        "deepseek", "grok", "gemini", "claude", "copilot", "qwen", "mistral",
+        "iphone", "android", "version", "release", "releases", "update", "updates",
+        "2024", "2025", "2026", "2027", "election", "elections", "specs", "review",
     }
 
     # Document-related cues
@@ -58,6 +61,8 @@ class QueryRouter:
         r"\bwho won\b",
         r"\bwhen (is|was|will be|did)\b",
         r"\b(what is the|what's the) (price|cost|weather|forecast|score|capital)\b",
+        r"\b(tell me about|what is|what are|info on|overview of)\s+(deepseek|grok|gemini|claude|chatgpt|copilot|qwen|iphone|samsung|pixel|react \d+|python 3\.\d+)\b",
+        r"\b(202[4-9]|203[0-9])\b",
     ]
 
     @classmethod
