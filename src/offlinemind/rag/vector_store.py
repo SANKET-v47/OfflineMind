@@ -179,6 +179,25 @@ class LocalVectorStore:
         scored.sort(key=lambda x: x.score, reverse=True)
         return scored[:top_k]
 
+    def search_ranked(self, query: str, top_k: int = 3, min_score: float = 0.2) -> List[RAGSearchResult]:
+        """Retrieves candidate chunks, ranks them by relevance, and selects best evidence above min_score."""
+        results = self.search(query, top_k=top_k * 2)
+        filtered = [r for r in results if r.score >= min_score]
+        return filtered[:top_k]
+
+    @staticmethod
+    def format_evidence_provenance(results: List[RAGSearchResult]) -> str:
+        """Formats evidence with metadata (filename, chunk index, relevance score) for transparent citations."""
+        if not results:
+            return ""
+        evidence_lines = []
+        for i, r in enumerate(results):
+            section_info = f"Section Chunk #{r.chunk_index + 1}"
+            evidence_lines.append(
+                f"[Evidence {i+1} | Source: {r.doc_name} | {section_info} | Relevance: {round(r.score, 2)}]:\n{r.text}"
+            )
+        return "\n\n".join(evidence_lines)
+
     def list_documents(self) -> List[Dict[str, Any]]:
         """Lists all ingested documents."""
         with self._get_conn() as conn:

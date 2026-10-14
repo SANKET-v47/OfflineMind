@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Iterator, List, Optional, Dict, Any
 
@@ -11,11 +12,17 @@ from offlinemind.llm.model_manager import ModelManager
 from offlinemind.web.internet_manager import InternetManager, InternetState
 from offlinemind.web.normalizer import QueryNormalizer
 from offlinemind.web.search import WebSearchProvider, DuckDuckGoSearchProvider, SearchResultItem
-from offlinemind.web.router import QueryRouter, RouteIntent
+from offlinemind.web.router import QueryRouter, RouteIntent, RouteTarget
 from offlinemind.rag.vector_store import LocalVectorStore
-from offlinemind.memory.memory_manager import MemoryManager
+from offlinemind.memory.memory_manager import MemoryManager, MemoryImportance
 from offlinemind.tools.manager import ToolManager
 from offlinemind.core.knowledge_engine import KnowledgeEngine
+from offlinemind.core.context_manager import ContextManager
+from offlinemind.core.query_analyzer import QueryAnalyzer, QueryIntent
+from offlinemind.core.planner import TaskPlanner, TaskPlan
+from offlinemind.core.agent_loop import AgentExecutor
+from offlinemind.core.verifier import ResponseVerifier
+from offlinemind.security.guardrails import PromptSanitizer, TrustLevel
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +50,8 @@ class AssistantOrchestrator:
         self.tool_mgr = tool_manager or ToolManager()
         self.ke = knowledge_engine
         self.web_search_enabled = web_search_enabled
+        self.context_mgr = ContextManager()
+        self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr)
 
     def process_query_stream(
         self,
@@ -60,10 +69,12 @@ class AssistantOrchestrator:
         if corrections:
             logger.info("Auto-corrected query '%s' -> '%s' (corrections: %s)", query, clean_q, corrections)
 
-        # 1. Short-term memory turn registration
+        # 1. Short-term memory turn registration & coreference resolution
+        recent_turns = self.memory_mgr.get_conversation_context(limit=6)
+        resolved_q, resolutions = self.context_mgr.resolve_references(clean_q, recent_turns)
         self.memory_mgr.add_turn("user", clean_q)
 
-        # 2. Check for explicit memory commands (e.g. "Remember that my car is a Honda Civic")
+        # 2. Check for explicit memory commands or automatic worthy facts
         if clean_q.lower().startswith("remember that ") or clean_q.lower().startswith("remember: "):
             content = clean_q.split(" ", 2)[-1]
             key = f"note_{len(self.memory_mgr.get_all_facts()) + 1}"
@@ -72,14 +83,46 @@ class AssistantOrchestrator:
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
+        else:
+            self.memory_mgr.auto_ingest_if_worthy(clean_q)
 
-        # 3. Intent & Routing Analysis
-        intent, reason = QueryRouter.route(clean_q, has_attached_docs=bool(attached_doc_path))
-        logger.info("Routed query '%s' to intent: %s (%s)", clean_q, intent.value, reason)
+        # 3. Deep Query Understanding & Routing Analysis
+        analysis = QueryAnalyzer.analyze(resolved_q, has_attached_docs=bool(attached_doc_path))
+        targets = QueryRouter.route_multi(resolved_q, has_attached_docs=bool(attached_doc_path))
+        intent, reason = QueryRouter.route(resolved_q, has_attached_docs=bool(attached_doc_path))
+        logger.info("Analyzed query '%s' -> Intent: %s | Multi-Route: %s", clean_q, analysis.intent.value, [t.value for t in targets])
 
-        # 4. Handle Tools (e.g. Calculator, System Diagnostics)
-        if intent == RouteIntent.TOOL_REQUIRED:
-            if any(term in clean_q.lower() for term in ["system info", "disk space", "specs"]):
+        # 4. Multi-step Planning & Execution Loop
+        if analysis.planning_required or RouteTarget.PLANNER in targets:
+            plan = TaskPlanner.create_plan_for_goal(clean_q)
+            full_plan_text = ""
+            for update in self.agent_executor.execute_plan_stream(plan):
+                full_plan_text += update
+                yield update
+            self.memory_mgr.add_turn("assistant", full_plan_text)
+            return
+
+        # 5. Handle Tools (Time, Application Launcher, System Diagnostics, Calculator)
+        clean_q_lower = clean_q.lower()
+        if any(term in clean_q_lower for term in ["what time is it", "current time", "what is the time"]):
+            res = self.tool_mgr.execute("time_tool", {})
+            if res.success:
+                reply = f"**Current Time:** {res.output['local_time']} ({res.output['weekday']})"
+                self.memory_mgr.add_turn("assistant", reply)
+                yield reply
+                return
+
+        app_match = re.search(r"\b(open|launch|start)\s+(notepad|calculator|calc|chrome|edge|browser)\b", clean_q_lower)
+        if app_match:
+            app_target = app_match.group(2)
+            res = self.tool_mgr.execute("app_launcher", {"app_name": app_target})
+            reply = f"**Application Launcher:** {res.output}" if res.success else f"**Application Launcher Notice:** {res.error}"
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets:
+            if any(term in clean_q_lower for term in ["system info", "disk space", "specs"]):
                 res = self.tool_mgr.execute("system_info", {})
                 if res.success:
                     reply = (
@@ -94,8 +137,6 @@ class AssistantOrchestrator:
                 yield reply
                 return
             elif any(c in clean_q for c in ["+", "*", "/", "sqrt", "sin", "cos"]):
-                # Extract math expression
-                import re
                 expr = re.sub(r"[^\d+\-*/().\s\w]", "", clean_q.replace("calculate", "").replace("what is", "").strip())
                 res = self.tool_mgr.execute("calculator", {"expression": expr})
                 if res.success:
@@ -104,21 +145,24 @@ class AssistantOrchestrator:
                     yield reply
                     return
 
-        # 5. Handle Document RAG
+        # 6. Handle Document RAG
         rag_context = ""
         rag_citations: List[str] = []
-        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or attached_doc_path:
-            rag_results = self.vector_store.search(clean_q, top_k=2)
+        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or RouteTarget.RAG in targets or attached_doc_path:
+            rag_results = self.vector_store.search_ranked(resolved_q, top_k=2)
             if rag_results:
-                rag_context = "\n\n".join([f"[Doc: {r.doc_name}]: {r.text}" for r in rag_results])
+                rag_context = PromptSanitizer.wrap_with_trust_boundary(
+                    LocalVectorStore.format_evidence_provenance(rag_results),
+                    TrustLevel.LOCAL_DOCUMENTS,
+                    "Local Document Context",
+                )
                 rag_citations = [f"{r.doc_name} (Relevance: {round(r.score, 2)})" for r in rag_results]
 
-        # 6. Handle Web Search
+        # 7. Handle Web Search
         web_context = ""
         web_citations: List[SearchResultItem] = []
-        if intent == RouteIntent.WEB_REQUIRED and self.web_search_enabled and permit_web:
+        if (intent == RouteIntent.WEB_REQUIRED or RouteTarget.WEB in targets) and self.web_search_enabled and permit_web:
             if not self.net_mgr.is_online():
-                # Strictly adhere to Rule 20: Do NOT hallucinate current info if offline
                 offline_warning = (
                     "[Offline Mode Notice]: You asked for current information, but your device is currently offline "
                     "or internet access is disabled. I cannot verify today's information without an active connection.\n\n"
@@ -126,24 +170,23 @@ class AssistantOrchestrator:
                 )
                 yield offline_warning
             else:
-                search_query = clean_q
-                # Resolve context for short follow-up questions (e.g. 'current CEO', 'who is he')
-                if len(clean_q.split()) <= 4:
-                    recent_turns = self.memory_mgr.get_conversation_context(limit=4)
-                    for t in reversed(recent_turns[:-1]):
+                search_query = resolved_q
+                if len(search_query.split()) <= 4:
+                    for t in reversed(recent_turns):
                         content = t.get("content", "") if isinstance(t, dict) else getattr(t, "content", "")
                         for entity in ["Google", "Microsoft", "Apple", "Amazon", "Tesla", "OpenAI", "Meta", "Nvidia", "Alphabet", "India", "USA", "France", "UK"]:
                             if entity.lower() in content.lower() and entity.lower() not in search_query.lower():
                                 search_query = f"{search_query} {entity}"
                                 break
-                        if search_query != clean_q:
+                        if search_query != resolved_q:
                             break
 
                 logger.info("Executing real-time web search for query: %s", search_query)
                 results = self.search_prov.search(search_query, max_results=3)
                 if results:
                     web_citations = results
-                    web_context = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
+                    raw_snippets = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
+                    web_context = PromptSanitizer.wrap_with_trust_boundary(raw_snippets, TrustLevel.WEB_CONTENT, "Real-Time Web Results")
 
         # 7. Check verified local facts from KnowledgeEngine (if configured)
         verified_facts_str = ""
@@ -174,9 +217,11 @@ class AssistantOrchestrator:
         if web_context:
             user_prompt_sections.append(f"REAL-TIME WEB SEARCH RESULTS:\n{web_context}")
 
-        long_term_mem = self.memory_mgr.get_all_facts()
-        if long_term_mem:
-            user_prompt_sections.append(f"USER PROFILE FACTS:\n{json.dumps(long_term_mem)}")
+        relevant_mem = self.memory_mgr.get_relevant_memories(clean_q, limit=3)
+        if relevant_mem:
+            user_prompt_sections.append("RELEVANT USER MEMORY & PREFERENCES:\n" + "\n".join([f"- {m}" for m in relevant_mem]))
+        elif self.memory_mgr.get_all_facts():
+            user_prompt_sections.append(f"USER PROFILE FACTS:\n{json.dumps(self.memory_mgr.get_all_facts())}")
 
         recent_turns = self.memory_mgr.get_conversation_context(limit=4)
         if len(recent_turns) > 1:
@@ -213,7 +258,7 @@ class AssistantOrchestrator:
             # Fallback when no local model daemon is active
             fallback = (
                 "[Notice]: Local model daemon is currently not running.\n"
-                "Please run `ollama run llama3.2:1b` in PowerShell to activate the local neural model."
+                "Please run `ollama serve` in PowerShell to activate the local neural model."
             )
             yield fallback
             full_response_text = fallback
@@ -230,6 +275,18 @@ class AssistantOrchestrator:
         for fn in footnotes:
             yield fn
             full_response_text += fn
+
+        # 11. Run Verification Layer (Checks grounding and flags contradictions)
+        verif = ResponseVerifier.verify_response(
+            query=clean_q,
+            response_text=full_response_text,
+            is_online=self.net_mgr.is_online(),
+            web_used=bool(web_context),
+            rag_used=bool(rag_context),
+            tool_used=False,
+        )
+        if not verif.is_reliable():
+            logger.warning("Response verification issue detected: %s", verif.issues)
 
         # Record assistant answer in short-term memory
         self.memory_mgr.add_turn("assistant", full_response_text)

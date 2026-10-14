@@ -4,11 +4,20 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+import enum
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+class MemoryImportance(enum.Enum):
+    TEMPORARY = "temporary"   # Math, weather query, ephemeral banter
+    USEFUL = "useful"         # Preferences (favorite language, preferred tools)
+    IMPORTANT = "important"   # Profile info, name, college, job title
+    LONG_TERM = "long_term"   # Critical persistent architectural constraints
 
 
 class Message:
@@ -88,6 +97,80 @@ class MemoryManager:
 
     def get_all_facts(self) -> Dict[str, Any]:
         return dict(self.long_term_facts)
+
+    # Smart Memory Classification & Relevance Retrieval
+    @classmethod
+    def classify_statement(cls, text: str) -> Tuple[MemoryImportance, Optional[str], Optional[str]]:
+        """Classifies information into temporary, useful, important, or long-term.
+
+        Example:
+        - "My favorite programming language is Python." -> (USEFUL, 'favorite_programming_language', 'Python')
+        - "What is 25 * 5?" -> (TEMPORARY, None, None)
+        """
+        clean = text.strip()
+        lower = clean.lower()
+
+        # Ephemeral / temporary queries
+        if re.search(r"\b(calculate|what is \d+|time is it|weather today|hello|hi|hey|bye)\b", lower):
+            return MemoryImportance.TEMPORARY, None, None
+
+        # User Profile / Identity
+        match_name = re.search(r"\bmy name is ([A-Za-z\s]+)\b", clean, re.IGNORECASE)
+        if match_name:
+            return MemoryImportance.IMPORTANT, "user_name", match_name.group(1).strip()
+
+        match_college = re.search(r"\bmy college (?:name )?is ([A-Za-z0-9\s]+)\b", clean, re.IGNORECASE)
+        if match_college:
+            return MemoryImportance.IMPORTANT, "college_name", match_college.group(1).strip()
+
+        # Preferences (Useful)
+        match_pref = re.search(r"\bmy favorite ([a-zA-Z\s]+) is ([a-zA-Z0-9_\-\+\#\s]+)\b", clean, re.IGNORECASE)
+        if match_pref:
+            cat = match_pref.group(1).strip().replace(" ", "_").lower()
+            val = match_pref.group(2).strip()
+            return MemoryImportance.USEFUL, f"favorite_{cat}", val
+
+        match_like = re.search(r"\bi (?:prefer|like|use) ([a-zA-Z0-9_\-\+\#\s]+)\b", clean, re.IGNORECASE)
+        if match_like and len(match_like.group(1).split()) <= 4:
+            return MemoryImportance.USEFUL, f"preference_{match_like.group(1).strip().lower()}", clean
+
+        # Long-Term System Constraints
+        if re.search(r"\b(always|never|must)\s+(use|format|avoid|include)\b", lower):
+            key = f"constraint_{len(clean) % 100}"
+            return MemoryImportance.LONG_TERM, key, clean
+
+        return MemoryImportance.TEMPORARY, None, None
+
+    def auto_ingest_if_worthy(self, text: str) -> Optional[Tuple[MemoryImportance, str, Any]]:
+        """Automatically saves statement if it qualifies as useful, important, or long-term."""
+        importance, key, val = self.classify_statement(text)
+        if importance in {MemoryImportance.USEFUL, MemoryImportance.IMPORTANT, MemoryImportance.LONG_TERM} and key and val:
+            self.remember_fact(key, val)
+            return importance, key, val
+        return None
+
+    def get_relevant_memories(self, query: str, limit: int = 3) -> List[str]:
+        """Returns only memories relevant to the query based on keyword & semantic token matching."""
+        if not self.is_enabled or not self.long_term_facts:
+            return []
+
+        query_tokens = set(re.findall(r"\w+", query.lower()))
+        scored_memories: List[Tuple[float, str]] = []
+
+        for key, val in self.long_term_facts.items():
+            val_str = str(val)
+            mem_text = f"{key.replace('_', ' ')}: {val_str}"
+            mem_tokens = set(re.findall(r"\w+", mem_text.lower()))
+
+            # Token overlap score
+            overlap = query_tokens & mem_tokens
+            if overlap:
+                score = len(overlap) / max(1, len(query_tokens))
+                scored_memories.append((score, mem_text))
+
+        # Sort by relevance descending
+        scored_memories.sort(key=lambda x: x[0], reverse=True)
+        return [mem for _, mem in scored_memories[:limit]]
 
     # 3. Episodic Memory (Saved sessions)
     def save_session(self, title: str) -> str:

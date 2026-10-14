@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Any
 from offlinemind.tools.base import Tool, ToolResult
 from offlinemind.tools.calculator import CalculatorTool
 from offlinemind.tools.file_tools import ReadFileTool, WriteFileTool, DeleteFileTool
-from offlinemind.tools.system_tools import SystemInfoTool
+from offlinemind.tools.system_tools import SystemInfoTool, TimeTool, AppLauncherTool
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,8 @@ class ToolManager:
     def _register_default_tools(self) -> None:
         self.register(CalculatorTool())
         self.register(SystemInfoTool())
+        self.register(TimeTool())
+        self.register(AppLauncherTool())
         self.register(ReadFileTool())
         self.register(WriteFileTool())
         self.register(DeleteFileTool())

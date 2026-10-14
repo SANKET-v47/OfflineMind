@@ -54,3 +54,29 @@ def test_memory_export_and_import():
 
         mm.import_memory(export_file)
         assert mm.get_all_facts()["topic"] == "AI Systems"
+
+
+def test_memory_classification_and_relevance():
+    from offlinemind.memory.memory_manager import MemoryImportance
+
+    # Prompt example 1: "My favorite programming language is Python." -> potentially useful long-term memory
+    imp, key, val = MemoryManager.classify_statement("My favorite programming language is Python")
+    assert imp == MemoryImportance.USEFUL
+    assert key == "favorite_programming_language"
+    assert val == "Python"
+
+    # Prompt example 2: "What is 25 * 5?" -> should not become permanent memory
+    imp_temp, _, _ = MemoryManager.classify_statement("What is 25 * 5?")
+    assert imp_temp == MemoryImportance.TEMPORARY
+
+    # Relevance retrieval test
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mm = MemoryManager(memory_dir=tmpdir)
+        mm.remember_fact("favorite_programming_language", "Python")
+        mm.remember_fact("car_model", "Honda Civic")
+
+        # Query about programming should retrieve Python, NOT Honda Civic
+        relevant = mm.get_relevant_memories("What programming language do I prefer?")
+        assert len(relevant) >= 1
+        assert any("Python" in r for r in relevant)
+        assert not any("Honda" in r for r in relevant)

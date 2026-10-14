@@ -50,3 +50,17 @@ def test_router_tool_required():
     for q in queries:
         intent, reason = QueryRouter.route(q)
         assert intent == RouteIntent.TOOL_REQUIRED, f"Failed on: {q}"
+
+
+def test_router_multi_route():
+    from offlinemind.web.router import RouteTarget
+
+    # User's exact prompt example:
+    # "Analyze my project and compare it with the latest AI agent architectures."
+    # Flow: Memory + Local project files + RAG + Web + LLM
+    query = "Analyze my project and compare it with the latest AI agent architectures."
+    targets = QueryRouter.route_multi(query)
+    assert RouteTarget.MEMORY in targets
+    assert RouteTarget.RAG in targets
+    assert RouteTarget.WEB in targets
+    assert RouteTarget.LOCAL_LLM in targets

@@ -14,6 +14,16 @@ class RouteIntent(enum.Enum):
     TOOL_REQUIRED = "TOOL_REQUIRED"
 
 
+class RouteTarget(enum.Enum):
+    LOCAL_LLM = "LOCAL_LLM"
+    MEMORY = "MEMORY"
+    RAG = "RAG"
+    WEB = "WEB"
+    TOOL = "TOOL"
+    PLANNER = "PLANNER"
+    MULTI_STEP_AGENT = "MULTI_STEP_AGENT"
+
+
 from offlinemind.web.normalizer import QueryNormalizer
 
 
@@ -78,3 +88,42 @@ class QueryRouter:
 
         # 5. Default: Local high-speed LLM generation & local fact store
         return RouteIntent.LOCAL_ONLY, "General query answered effectively by local neural weights and facts."
+
+    @classmethod
+    def route_multi(cls, query: str, has_attached_docs: bool = False) -> Set[RouteTarget]:
+        """Returns all required targets across multiple routes (e.g. Memory + RAG + Web + LLM)."""
+        normalized_q, _ = QueryNormalizer.normalize(query)
+        clean_q = normalized_q.strip().lower()
+        targets: Set[RouteTarget] = {RouteTarget.LOCAL_LLM}
+
+        # 1. Check Memory cues
+        if any(term in clean_q for term in ["remember", "my project", "my preference", "preference", "what did i say", "my car", "my college"]):
+            targets.add(RouteTarget.MEMORY)
+
+        # 2. Check Document / RAG cues
+        if (
+            has_attached_docs
+            or any(kw in clean_q for kw in cls.DOCUMENT_KEYWORDS)
+            or "project" in clean_q
+            or "documentation" in clean_q
+            or "codebase" in clean_q
+        ):
+            targets.add(RouteTarget.RAG)
+
+        # 3. Check Web cues
+        words = set(re.findall(r"\w+", clean_q))
+        has_web_terms = bool(words & cls.WEB_KEYWORDS or [kw for kw in cls.WEB_KEYWORDS if kw in clean_q])
+        has_semantic_web = any(re.search(pat, clean_q) for pat in cls.SEMANTIC_WEB_PATTERNS)
+        if has_web_terms or has_semantic_web or "latest" in clean_q or "compare with" in clean_q:
+            targets.add(RouteTarget.WEB)
+
+        # 4. Check Tool cues
+        if any(kw in clean_q for kw in cls.TOOL_KEYWORDS) or re.search(r"\b(open|launch|calculate)\b", clean_q):
+            targets.add(RouteTarget.TOOL)
+
+        # 5. Check Planner / Multi-step Agent cues
+        if re.search(r"\b(create.*application|develop.*system|step by step plan|pipeline|build.*and test)\b", clean_q):
+            targets.add(RouteTarget.PLANNER)
+            targets.add(RouteTarget.MULTI_STEP_AGENT)
+
+        return targets

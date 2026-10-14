@@ -86,3 +86,13 @@ def test_tool_manager_dispatch():
     res = tm.execute("magic_wand", {})
     assert res.success is False
     assert "Unknown tool" in res.error
+
+    # Time tool
+    res_time = tm.execute("time_tool", {})
+    assert res_time.success is True
+    assert "local_time" in res_time.output
+
+    # App launcher whitelist enforcement
+    res_bad_app = tm.execute("app_launcher", {"app_name": "malicious_virus"})
+    assert res_bad_app.success is False
+    assert "not in the permitted whitelist" in res_bad_app.error
