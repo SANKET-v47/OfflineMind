@@ -27,38 +27,46 @@
 
 ---
 
+
 ## 🏗️ System Architecture
 
 ```mermaid
-graph TD
-    subgraph UI_Layer [User Interface]
-        GUI[Native Tkinter GUI<br/>python run_gui.py]
-        CLI[Terminal CLI & Shell<br/>python run_cli.py]
+flowchart TB
+    subgraph UI["User Interface"]
+        GUI["Tkinter GUI"]
+        CLI["Terminal CLI"]
     end
 
-    subgraph Service_Layer [Core Services]
-        LLM[LLM Service & Extractive Fallback<br/>(Ollama / Rule-Based QA)]
-        SYNC[Sync Engine & Validator<br/>(Atomic Rollback & Snapshots)]
-        MONITOR[Connectivity Monitor<br/>(Background RLock Daemon)]
+    subgraph SERVICES["Core Services"]
+        LLM["LLM Service"]
+        SYNC["Sync Engine"]
+        MONITOR["Connectivity Monitor"]
     end
 
-    subgraph Domain_Layer [Domain Logic]
-        KE[Knowledge Engine<br/>(Multi-Stage Search & History)]
-        CR[Conflict Resolver<br/>(Priority & Confidence Matrix)]
+    subgraph DOMAIN["Domain Logic"]
+        KE["Knowledge Engine"]
+        CR["Conflict Resolver"]
     end
 
-    subgraph Storage_Layer [Storage & Persistence]
-        DB[(SQLite 3 + WAL Mode<br/>data/offlinemind.db)]
-        FTS[FTS5 Virtual Index<br/>(BM25 Search)]
-        BM[Backup Manager<br/>data/backups/]
+    subgraph STORAGE["Storage Layer"]
+        DB[("SQLite Database")]
+        FTS["FTS5 Search Index"]
+        BM["Backup Manager"]
     end
 
-    UI_Layer --> Service_Layer
-    Service_Layer --> Domain_Layer
-    Domain_Layer --> Storage_Layer
+    GUI --> LLM
+    CLI --> LLM
+
+    LLM --> KE
+    SYNC --> KE
+    MONITOR --> SYNC
+
+    KE --> CR
+    CR --> DB
+
+    DB --> FTS
+    DB --> BM
 ```
-
----
 
 ## 🚀 Quickstart Guide (Install & Run in Under 15 Minutes)
 
