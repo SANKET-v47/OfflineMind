@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/offlinemind-banner.png" alt="OfflineMind — Your Private, Local-First Intelligence System" width="100%" />
+</p>
+
 # OfflineMind: Offline-First AI Assistant with Optional Real-Time Web Intelligence
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
