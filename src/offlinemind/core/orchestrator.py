@@ -240,6 +240,24 @@ class AssistantOrchestrator:
         resolved_q, resolutions = self.context_mgr.resolve_references(clean_q, recent_turns)
         self.memory_mgr.add_turn("user", clean_q)
 
+        # Fast-path for simple greetings / courtesies (<1ms latency)
+        greeting_key = re.sub(r"[^\w\s]", "", clean_q.lower()).strip()
+        if greeting_key in {"hi", "hii", "hello", "hey", "hi there", "hello there"}:
+            reply = "Hello! I'm OfflineMind. How can I help you today?"
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+        if greeting_key in {"thanks", "thank you", "thx", "ty"}:
+            reply = "You're welcome! Let me know if you need anything else."
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+        if greeting_key in {"bye", "goodbye", "see you"}:
+            reply = "Goodbye! Have a great day."
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
         # 2. Check for explicit memory commands or automatic worthy facts
         if clean_q.lower().startswith("remember that ") or clean_q.lower().startswith("remember: "):
             content = clean_q.split(" ", 2)[-1]
@@ -435,17 +453,12 @@ class AssistantOrchestrator:
                 if facts_list:
                     verified_facts_str = "\n".join(facts_list)
 
-        # 8. Build Prompt for Local LLM (ChatGPT / Claude / Gemini Persona & Direct Style)
+        # 8. Build Compact Prompt for Fast Local LLM Inference
         system_prompt = (
-            "You are OfflineMind, a highly intelligent, direct, and concise personal AI assistant like ChatGPT, Claude, and Gemini.\n\n"
-            "Communication Rules:\n"
-            "1. Answer the user's question directly and accurately in the very first sentence.\n"
-            "2. Understand the true meaning and intent of the user's question, resolving pronouns and follow-up context.\n"
-            "3. If real-time web search results or document context are provided below, they are your primary source of truth. State the current facts accurately.\n"
-            "4. Give short, high-value, and important answers. Avoid rambling, repeating the question, or unnecessary filler words.\n"
-            "5. Use clean formatting: bullet points for lists, bolding for key terms, and short paragraphs.\n"
-            "6. The current year is 2026. NEVER claim 'my knowledge cutoff is December 2023' or 'I don't have information after 2023'. Always utilize the verified web intelligence and knowledge base provided below to answer current questions directly.\n"
-            "7. Never pretend to have real-time information if offline."
+            "You are OfflineMind, a direct, concise personal AI assistant. "
+            "Answer in the very first sentence using short paragraphs or bullet points. "
+            "Prioritize any provided Verified Knowledge, Document Context, or Web Search Results (current year: 2026). "
+            "Never fabricate live facts when offline."
         )
 
         user_prompt_sections = []
@@ -477,13 +490,14 @@ class AssistantOrchestrator:
 
         # 9. Stream from Local LLM Provider
         full_response_text = ""
+        has_grounding = bool(web_context or rag_context or verified_facts_str)
         if self.model_mgr.active_provider.is_available():
             try:
                 for token in self.model_mgr.active_provider.stream_generate(
                     prompt=final_prompt,
                     system_prompt=system_prompt,
-                    temperature=0.3 if (web_context or rag_context or verified_facts_str) else 0.45,
-                    num_predict=450,
+                    temperature=0.3 if has_grounding else 0.45,
+                    num_predict=220 if has_grounding else 160,
                     repeat_penalty=1.15,
                 ):
                     full_response_text += token

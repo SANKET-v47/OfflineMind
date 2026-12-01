@@ -173,3 +173,20 @@ def test_orchestrator_plan_execution_has_no_simulated_text(tmp_path):
     out = "".join(orch.process_query_stream("Build a Python script to organize notes", permit_web=False))
     assert "Starting Controlled Plan Execution" in out
     assert "Completed action" not in out
+
+
+def test_orchestrator_greeting_fast_path(tmp_path):
+    mock_provider = MagicMock()
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_greet.jsonl"),
+        enable_background_harvester=False,
+    )
+    reply = "".join(orch.process_query_stream("hi"))
+    assert "OfflineMind" in reply
+    mock_provider.stream_generate.assert_not_called()
