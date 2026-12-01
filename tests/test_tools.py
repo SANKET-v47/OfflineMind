@@ -75,24 +75,187 @@ def test_file_tools_and_confirmation():
 
 
 def test_tool_manager_dispatch():
-    tm = ToolManager()
-    tools = tm.list_tools()
-    tool_names = [t["name"] for t in tools]
-    assert "calculator" in tool_names
-    assert "system_info" in tool_names
-    assert "delete_file" in tool_names
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tm = ToolManager(audit_log_path=Path(tmpdir) / "dispatch_audit.jsonl")
+        tools = tm.list_tools()
+        tool_names = [t["name"] for t in tools]
+        assert "calculator" in tool_names
+        assert "system_info" in tool_names
+        assert "delete_file" in tool_names
 
-    # Unknown tool
-    res = tm.execute("magic_wand", {})
-    assert res.success is False
-    assert "Unknown tool" in res.error
+        # Unknown tool
+        res = tm.execute("magic_wand", {})
+        assert res.success is False
+        assert "Unknown tool" in res.error
 
-    # Time tool
-    res_time = tm.execute("time_tool", {})
-    assert res_time.success is True
-    assert "local_time" in res_time.output
+        # Time tool
+        res_time = tm.execute("time_tool", {})
+        assert res_time.success is True
+        assert "local_time" in res_time.output
 
-    # App launcher whitelist enforcement
-    res_bad_app = tm.execute("app_launcher", {"app_name": "malicious_virus"})
-    assert res_bad_app.success is False
-    assert "not in the permitted whitelist" in res_bad_app.error
+        # App launcher whitelist enforcement
+        res_bad_app = tm.execute("app_launcher", {"app_name": "malicious_virus"})
+        assert res_bad_app.success is False
+        assert "not in the permitted whitelist" in res_bad_app.error
+
+
+def test_sensitive_file_paths_blocked():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audit_path = Path(tmpdir) / "audit.jsonl"
+        tm = ToolManager(audit_log_path=audit_path)
+        env_path = Path(tmpdir) / ".env"
+        ssh_dir = Path(tmpdir) / ".ssh"
+        ssh_dir.mkdir()
+        key_path = ssh_dir / "id_rsa"
+
+        res_write_env = tm.execute("write_file", {"path": str(env_path), "content": "API_SECRET=123"})
+        assert res_write_env.success is False
+        assert "security policy" in res_write_env.error.lower()
+
+        res_read_key = tm.execute("read_file", {"path": str(key_path)})
+        assert res_read_key.success is False
+        assert "security policy" in res_read_key.error.lower()
+
+        res_del_env = tm.execute("delete_file", {"path": str(env_path)}, approval_token="fake-token")
+        assert res_del_env.success is False
+
+
+def test_strict_token_delete_single_use_and_reject():
+    import json
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audit_path = Path(tmpdir) / "audit.jsonl"
+        target = Path(tmpdir) / "victim.txt"
+        target.write_text("TOP_SECRET_BODY_DO_NOT_LOG", encoding="utf-8")
+
+        tm = ToolManager(audit_log_path=audit_path)  # defaults strict_tokens=True
+
+        # Direct user_confirmed=True bypass must be blocked
+        res_bypass = tm.execute("delete_file", {"path": str(target)}, user_confirmed=True)
+        assert res_bypass.success is False
+        assert "bypass blocked" in res_bypass.error.lower()
+        assert target.exists()
+
+        # Request approval token
+        res_req = tm.execute("delete_file", {"path": str(target)})
+        assert res_req.requires_confirmation is True
+        assert res_req.approval_token
+        assert str(target.resolve()) in res_req.confirmation_prompt
+        assert res_req.operation_summary["operation"] == "delete"
+
+        # Rejection invalidates token and leaves file intact
+        assert tm.reject_approval(res_req.approval_token, reason="User clicked No") is True
+        assert target.exists()
+        res_reuse_rejected = tm.execute("delete_file", {"path": str(target)}, approval_token=res_req.approval_token)
+        assert res_reuse_rejected.success is False
+
+        # Re-request and approve exact path
+        res_req2 = tm.execute("delete_file", {"path": str(target)})
+        token = res_req2.approval_token
+        res_ok = tm.execute("delete_file", {"path": str(target)}, approval_token=token)
+        assert res_ok.success is True
+        assert not target.exists()
+
+        # Single-use: second use of same token must fail
+        other = Path(tmpdir) / "other.txt"
+        other.write_text("keep me", encoding="utf-8")
+        res_replay = tm.execute("delete_file", {"path": str(other)}, approval_token=token)
+        assert res_replay.success is False
+        assert other.exists()
+
+        # Verify audit log integrity and absence of token/content secrets
+        audit_text = audit_path.read_text(encoding="utf-8")
+        assert token not in audit_text
+        assert "TOP_SECRET_BODY_DO_NOT_LOG" not in audit_text
+        events = [json.loads(line)["event_type"] for line in audit_text.strip().splitlines()]
+        assert "APPROVAL_BYPASS_BLOCKED" in events
+        assert "APPROVAL_REJECTED" in events
+        assert "APPROVAL_GRANTED" in events
+
+
+def test_strict_token_overwrite_tamper_and_expiration():
+    import time
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audit_path = Path(tmpdir) / "audit.jsonl"
+        note = Path(tmpdir) / "report.txt"
+        note.write_text("original content", encoding="utf-8")
+
+        tm = ToolManager(audit_log_path=audit_path, approval_ttl_sec=60.0)
+
+        # Overwrite requires confirmation showing exact path
+        res_req = tm.execute("write_file", {"path": str(note), "content": "approved update"})
+        assert res_req.requires_confirmation is True
+        assert str(note.resolve()) in res_req.confirmation_prompt
+        assert "approved update" not in res_req.confirmation_prompt
+
+        # Modifying arguments after approval must reject & consume token
+        res_tamper = tm.execute(
+            "write_file",
+            {"path": str(note), "content": "TAMPERED_PAYLOAD_SECRET=xyz"},
+            approval_token=res_req.approval_token,
+        )
+        assert res_tamper.success is False
+        assert "changed after approval" in res_tamper.error.lower()
+        assert note.read_text(encoding="utf-8") == "original content"
+
+        # Valid fresh approval executes overwrite cleanly
+        res_req2 = tm.execute("write_file", {"path": str(note), "content": "approved update"})
+        res_ok = tm.execute("write_file", {"path": str(note), "content": "approved update"}, approval_token=res_req2.approval_token)
+        assert res_ok.success is True
+        assert note.read_text(encoding="utf-8") == "approved update"
+        assert "TAMPERED_PAYLOAD_SECRET" not in audit_path.read_text(encoding="utf-8")
+
+        # Expired token must fail
+        tm_short = ToolManager(audit_log_path=audit_path, approval_ttl_sec=0.02)
+        res_exp_req = tm_short.execute("delete_file", {"path": str(note)})
+        time.sleep(0.05)
+        res_exp = tm_short.execute("delete_file", {"path": str(note)}, approval_token=res_exp_req.approval_token)
+        assert res_exp.success is False
+        assert "expired" in res_exp.error.lower()
+        assert note.exists()
+
+
+def test_destructive_operation_fails_closed_when_audit_unwritable():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Directory path cannot be opened as a file -> forces durable audit write failure
+        bad_audit_path = Path(tmpdir) / "unwritable_dir"
+        bad_audit_path.mkdir()
+        target = Path(tmpdir) / "protected_note.txt"
+        target.write_text("must survive", encoding="utf-8")
+
+        tm = ToolManager(audit_log_path=bad_audit_path)
+        res = tm.execute("delete_file", {"path": str(target)})
+        assert res.success is False
+        assert res.requires_confirmation is False
+        assert "fail-closed" in res.error.lower()
+        assert target.exists()
+
+
+def test_concurrent_single_use_approval_atomic():
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tm = ToolManager(audit_log_path=Path(tmpdir) / "audit.jsonl")
+        target = Path(tmpdir) / "race.txt"
+        target.write_text("data", encoding="utf-8")
+
+        token = tm.execute("delete_file", {"path": str(target)}).approval_token
+        results = []
+        barrier = threading.Barrier(2)
+
+        def worker():
+            barrier.wait()
+            results.append(tm.execute("delete_file", {"path": str(target)}, approval_token=token))
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        successes = [r for r in results if r.success]
+        failures = [r for r in results if not r.success]
+        assert len(successes) == 1
+        assert len(failures) == 1
