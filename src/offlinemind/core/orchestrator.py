@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Iterator, List, Optional, Dict, Any
+from typing import Callable, Iterator, List, Optional, Dict, Any
 
 from offlinemind.config import DATA_DIR
 from offlinemind.llm.model_manager import ModelManager
@@ -15,11 +15,12 @@ from offlinemind.web.search import WebSearchProvider, DuckDuckGoSearchProvider, 
 from offlinemind.web.router import QueryRouter, RouteIntent, RouteTarget
 from offlinemind.rag.vector_store import LocalVectorStore
 from offlinemind.memory.memory_manager import MemoryManager, MemoryImportance
+from offlinemind.tools.base import ToolResult
 from offlinemind.tools.manager import ToolManager
 from offlinemind.core.knowledge_engine import KnowledgeEngine
 from offlinemind.core.context_manager import ContextManager
 from offlinemind.core.query_analyzer import QueryAnalyzer, QueryIntent
-from offlinemind.core.planner import TaskPlanner, TaskPlan
+from offlinemind.core.planner import TaskPlanner, TaskPlan, PlanStep
 from offlinemind.core.agent_loop import AgentExecutor
 from offlinemind.core.verifier import ResponseVerifier
 from offlinemind.security.guardrails import PromptSanitizer, TrustLevel
@@ -42,6 +43,7 @@ class AssistantOrchestrator:
         knowledge_engine: Optional[KnowledgeEngine] = None,
         web_search_enabled: bool = True,
         enable_background_harvester: bool = True,
+        confirmation_callback: Optional[Callable[[str], bool]] = None,
     ):
         self.model_mgr = model_manager or ModelManager()
         self.net_mgr = internet_manager or InternetManager()
@@ -49,9 +51,12 @@ class AssistantOrchestrator:
         self.search_prov = search_provider or DuckDuckGoSearchProvider()
         self.vector_store = vector_store or LocalVectorStore(DATA_DIR / "vector_db.db")
         self.memory_mgr = memory_manager or MemoryManager(DATA_DIR / "memory")
-        self.tool_mgr = tool_manager or ToolManager()
+        self.tool_mgr = tool_manager or ToolManager(strict_tokens=True)
+        if hasattr(self.tool_mgr, "strict_tokens") and not self.tool_mgr.strict_tokens:
+            self.tool_mgr.strict_tokens = True
         self.ke = knowledge_engine
         self.web_search_enabled = web_search_enabled
+        self.confirmation_callback = confirmation_callback
         self.context_mgr = ContextManager()
         self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr)
 
@@ -103,11 +108,122 @@ class AssistantOrchestrator:
         except Exception as e:
             logger.debug("Failed to auto-cache web results: %s", e)
 
+    def _execute_tool_with_confirmation(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        confirmation_callback: Optional[Callable[[str], bool]] = None,
+    ) -> ToolResult:
+        """Executes a tool safely using Member 3's single-use approval-token workflow."""
+        res = self.tool_mgr.execute(tool_name, arguments, user_confirmed=False)
+        if not res.requires_confirmation:
+            return res
+
+        token = res.approval_token
+        prompt = res.confirmation_prompt or f"Approve execution of '{tool_name}'?"
+        if not token:
+            return ToolResult(success=False, output=None, error=res.error or "Missing approval token.")
+
+        cb = confirmation_callback if confirmation_callback is not None else self.confirmation_callback
+        if cb is None:
+            self.tool_mgr.reject_approval(token, reason="No confirmation callback provided")
+            return ToolResult(
+                success=False,
+                output=None,
+                error=f"Confirmation required ({prompt}), but no confirmation handler is available.",
+                requires_confirmation=True,
+                confirmation_prompt=prompt,
+            )
+
+        try:
+            approved = bool(cb(prompt))
+        except Exception as cb_err:
+            self.tool_mgr.reject_approval(token, reason=f"Confirmation callback exception: {cb_err}")
+            return ToolResult(success=False, output=None, error=f"Confirmation callback failed: {cb_err}")
+
+        if not approved:
+            self.tool_mgr.reject_approval(token, reason="User rejected confirmation")
+            return ToolResult(success=False, output=None, error=f"Operation rejected by user: {prompt}")
+
+        return self.tool_mgr.execute(tool_name, arguments, approval_token=token)
+
+    @staticmethod
+    def _extract_math_expression(text: str) -> Optional[str]:
+        """Extracts a clean mathematical expression from natural-language math requests."""
+        cleaned = text.strip().rstrip("?.!").strip()
+        lead_patterns = [
+            r"^(?:please\s+|kindly\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)+",
+            r"^(?:calculate|compute|evaluate|solve|find|tell\s+me)\s+",
+            r"^(?:what\s+is|what's|the\s+value\s+of|the\s+result\s+of)\s+",
+        ]
+        prev = None
+        while prev != cleaned:
+            prev = cleaned
+            for pat in lead_patterns:
+                cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip()
+
+        if not cleaned:
+            return None
+        # Must look like a math expression (numbers/operators or math function call)
+        has_math_op = any(op in cleaned for op in ["+", "-", "*", "/", "sqrt(", "sin(", "cos(", "tan(", "log(", "log10(", "exp(", "abs(", "round("])
+        if not has_math_op:
+            return None
+        return cleaned
+
+    def _execute_plan_step(self, step: PlanStep, goal: str = "") -> str:
+        """Executes a non-tool planning step using local RAG, KnowledgeEngine, Memory, or Local LLM."""
+        context_parts: List[str] = []
+        lookup_query = f"{goal} {step.title}".strip() or step.description
+
+        rag_hits = self.vector_store.search_ranked(lookup_query, top_k=2, min_score=0.2)
+        if rag_hits:
+            snippets = "; ".join(f"{r.doc_name}: {r.text[:160].strip()}" for r in rag_hits)
+            context_parts.append(f"RAG Evidence -> {snippets}")
+
+        if self.ke:
+            kb_hits = self.ke.search(lookup_query, limit=2)
+            facts = [f"{r.fact.entity} {r.fact.attribute}={r.fact.value}" for r in kb_hits if r.score >= 0.5]
+            if facts:
+                context_parts.append("Verified Facts -> " + "; ".join(facts))
+
+        memories = self.memory_mgr.get_relevant_memories(lookup_query, limit=2)
+        if memories:
+            context_parts.append("Memory -> " + "; ".join(memories))
+
+        context_summary = " | ".join(context_parts) if context_parts else "No external local context matched."
+
+        if self.model_mgr.active_provider.is_available():
+            prompt = (
+                f"Goal: {goal}\n"
+                f"Step {step.step_id}: {step.title} ({step.action_type})\n"
+                f"Objective: {step.description}\n"
+                f"Local Context: {context_summary}\n\n"
+                "Provide a concise 1-3 sentence result for this step."
+            )
+            try:
+                generated = "".join(
+                    self.model_mgr.active_provider.stream_generate(
+                        prompt=prompt,
+                        system_prompt="Execute one planning step concisely using only grounded local evidence.",
+                        temperature=0.3,
+                        num_predict=180,
+                    )
+                ).strip()
+                if generated:
+                    return generated
+            except Exception as e:
+                logger.debug("Plan step LLM fallback engaged for step %d: %s", step.step_id, e)
+
+        if context_parts:
+            return f"[{step.action_type.capitalize()}] {step.description} ({context_summary})"
+        return f"[{step.action_type.capitalize()} / Offline Reasoning] {step.description}"
+
     def process_query_stream(
         self,
         query: str,
         permit_web: bool = True,
         attached_doc_path: Optional[str] = None,
+        confirmation_callback: Optional[Callable[[str], bool]] = None,
     ) -> Iterator[str]:
         """Orchestrates query analysis, retrieval/tools, and yields token stream in real time."""
         # 0. Auto-correct typos and normalize query
@@ -143,37 +259,79 @@ class AssistantOrchestrator:
         logger.info("Analyzed query '%s' -> Intent: %s | Multi-Route: %s", clean_q, analysis.intent.value, [t.value for t in targets])
 
         # 4. Multi-step Planning & Execution Loop
+        active_cb = confirmation_callback if confirmation_callback is not None else self.confirmation_callback
         if analysis.planning_required or RouteTarget.PLANNER in targets:
             plan = TaskPlanner.create_plan_for_goal(clean_q)
+            step_cb = (lambda _step, prompt: bool(active_cb(prompt))) if active_cb is not None else None
             full_plan_text = ""
-            for update in self.agent_executor.execute_plan_stream(plan):
+            for update in self.agent_executor.execute_plan_stream(
+                plan,
+                custom_action_handler=lambda step: self._execute_plan_step(step, goal=clean_q),
+                confirmation_callback=step_cb,
+            ):
                 full_plan_text += update
                 yield update
             self.memory_mgr.add_turn("assistant", full_plan_text)
             return
 
-        # 5. Handle Tools (Time, Application Launcher, System Diagnostics, Calculator)
+        # 5. Handle Tools (Time, Application Launcher, File Tools, System Diagnostics, Calculator)
         clean_q_lower = clean_q.lower()
         if any(term in clean_q_lower for term in ["what time is it", "current time", "what is the time"]):
-            res = self.tool_mgr.execute("time_tool", {})
+            res = self._execute_tool_with_confirmation("time_tool", {}, active_cb)
             if res.success:
                 reply = f"**Current Time:** {res.output['local_time']} ({res.output['weekday']})"
                 self.memory_mgr.add_turn("assistant", reply)
                 yield reply
                 return
 
-        app_match = re.search(r"\b(open|launch|start)\s+(notepad|calculator|calc|chrome|edge|browser)\b", clean_q_lower)
+        app_match = re.search(r"\b(open|launch|start)\s+(notepad|calculator|calc|chrome|edge|browser|explorer)\b", clean_q_lower)
         if app_match:
             app_target = app_match.group(2)
-            res = self.tool_mgr.execute("app_launcher", {"app_name": app_target})
+            res = self._execute_tool_with_confirmation("app_launcher", {"app_name": app_target}, active_cb)
             reply = f"**Application Launcher:** {res.output}" if res.success else f"**Application Launcher Notice:** {res.error}"
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
 
-        if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets:
+        delete_match = re.search(r"\bdelete\s+file\s+[\"']?([^\"'\n]+)[\"']?", clean_q, re.IGNORECASE)
+        if delete_match:
+            target_path = delete_match.group(1).strip()
+            res = self._execute_tool_with_confirmation("delete_file", {"path": target_path}, active_cb)
+            reply = f"**File Deleted:** {res.output}" if res.success else f"🛡️ **[Security / Approval Notice]:** {res.error}"
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        write_match = (
+            re.search(r"\b(?:write|save)\s+[\"']([^\"']*)[\"']\s+to\s+file\s+[\"']?([^\"'\n]+)[\"']?", clean_q, re.IGNORECASE)
+            or re.search(r"\bwrite\s+file\s+[\"']?([^\"'\n:]+)[\"']?\s*(?::|with\s+content)\s*(.+)$", clean_q, re.IGNORECASE)
+        )
+        if write_match:
+            if clean_q_lower.startswith("write \"") or clean_q_lower.startswith("write '") or " to file " in clean_q_lower:
+                content, target_path = write_match.group(1), write_match.group(2).strip()
+            else:
+                target_path, content = write_match.group(1).strip(), write_match.group(2)
+            res = self._execute_tool_with_confirmation("write_file", {"path": target_path, "content": content}, active_cb)
+            reply = f"**File Saved:** {res.output}" if res.success else f"🛡️ **[Security / Approval Notice]:** {res.error}"
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        read_match = re.search(r"\bread\s+file\s+[\"']?([^\"'\n]+)[\"']?", clean_q, re.IGNORECASE)
+        if read_match:
+            target_path = read_match.group(1).strip()
+            res = self._execute_tool_with_confirmation("read_file", {"path": target_path}, active_cb)
+            if res.success:
+                reply = f"**File Contents (`{target_path}`):**\n```\n{str(res.output)[:1500]}\n```"
+            else:
+                reply = f"🛡️ **[Security / File Notice]:** {res.error}"
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets or "calculator" in analysis.tools_required:
             if any(term in clean_q_lower for term in ["system info", "disk space", "specs"]):
-                res = self.tool_mgr.execute("system_info", {})
+                res = self._execute_tool_with_confirmation("system_info", {}, active_cb)
                 if res.success:
                     reply = (
                         f"**System Diagnostics (Offline):**\n"
@@ -186,11 +344,17 @@ class AssistantOrchestrator:
                 self.memory_mgr.add_turn("assistant", reply)
                 yield reply
                 return
-            elif any(c in clean_q for c in ["+", "*", "/", "sqrt", "sin", "cos"]):
-                expr = re.sub(r"[^\d+\-*/().\s\w]", "", clean_q.replace("calculate", "").replace("what is", "").strip())
-                res = self.tool_mgr.execute("calculator", {"expression": expr})
+
+            expr = self._extract_math_expression(clean_q)
+            if expr is not None:
+                res = self._execute_tool_with_confirmation("calculator", {"expression": expr}, active_cb)
                 if res.success:
                     reply = f"**Calculation Result:** `{expr}` = **{res.output}**"
+                    self.memory_mgr.add_turn("assistant", reply)
+                    yield reply
+                    return
+                elif "calculator" in analysis.tools_required or clean_q_lower.startswith(("calculate", "compute", "evaluate")):
+                    reply = f"**Calculation Error:** {res.error}"
                     self.memory_mgr.add_turn("assistant", reply)
                     yield reply
                     return
