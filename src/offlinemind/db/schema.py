@@ -121,4 +121,88 @@ CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
   INSERT INTO facts_fts(rowid, entity, attribute, value, category) 
   VALUES (new.rowid, new.entity, new.attribute, new.value, new.category);
 END;
+
+-- Paired Devices Registry (Windows & Android Companions)
+CREATE TABLE IF NOT EXISTS paired_devices (
+    device_id TEXT PRIMARY KEY,
+    device_name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    token_salt TEXT NOT NULL,
+    status TEXT DEFAULT 'PENDING',
+    ip_address TEXT,
+    capabilities TEXT,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    approved_at TEXT,
+    revoked_at TEXT,
+    CONSTRAINT chk_device_status CHECK (status IN ('PENDING', 'APPROVED', 'DISCONNECTED', 'REVOKED'))
+);
+
+-- Permission Policies (AUTO / ASK_BEFORE_ACTION / BLOCKED)
+CREATE TABLE IF NOT EXISTS permission_policies (
+    action_key TEXT PRIMARY KEY,
+    permission_level TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT,
+    updated_at TEXT NOT NULL,
+    CONSTRAINT chk_perm_level CHECK (permission_level IN ('AUTO', 'ASK_BEFORE_ACTION', 'BLOCKED'))
+);
+
+-- Protected Resources Rules (Banking, Auth Secrets, Confidential Data)
+CREATE TABLE IF NOT EXISTS protected_rules (
+    rule_id TEXT PRIMARY KEY,
+    rule_type TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT,
+    is_builtin INTEGER DEFAULT 0,
+    is_enabled INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+-- Pending & Resolved Level 2 Approval Requests
+CREATE TABLE IF NOT EXISTS approval_requests (
+    request_id TEXT PRIMARY KEY,
+    device_id TEXT,
+    tool_name TEXT NOT NULL,
+    action_summary TEXT NOT NULL,
+    arguments_redacted TEXT,
+    permission_level TEXT NOT NULL,
+    status TEXT DEFAULT 'PENDING',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    expires_at TEXT,
+    CONSTRAINT chk_approval_status CHECK (status IN ('PENDING', 'APPROVED', 'DENIED', 'EXPIRED', 'CANCELLED'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_approval_status ON approval_requests(status);
+
+-- Device Activity & Blocked-Access Audit Logs (Sanitized, Zero Secrets)
+CREATE TABLE IF NOT EXISTS device_audit_logs (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    device_target TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    permission_level TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    rule_matched TEXT,
+    summary TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON device_audit_logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_outcome ON device_audit_logs(outcome);
+
+-- Local & Cross-Device Reminders / Schedules
+CREATE TABLE IF NOT EXISTS reminders (
+    reminder_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    device_target TEXT DEFAULT 'windows',
+    status TEXT DEFAULT 'PENDING',
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    CONSTRAINT chk_reminder_status CHECK (status IN ('PENDING', 'COMPLETED', 'CANCELLED'))
+);
 """

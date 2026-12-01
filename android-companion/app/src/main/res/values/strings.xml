@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">OfflineMind Companion Automation: Performs user-approved UI actions while automatically suspending on banking, payment, password manager, and FLAG_SECURE screens.</string>
+</resources>

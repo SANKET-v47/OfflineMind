@@ -72,7 +72,6 @@ class AssistantOrchestrator:
     def _auto_cache_web_results(self, topic: str, results: List[SearchResultItem]) -> None:
         """Asynchronously updates local vector database with fresh web search snippets."""
         try:
-            import tempfile
             from datetime import datetime, timezone
             for item in results:
                 if not item.snippet or len(item.snippet.strip()) < 30:
@@ -84,24 +83,31 @@ class AssistantOrchestrator:
                     f"Cached: {datetime.now(timezone.utc).isoformat()}\n\n"
                     f"{item.snippet}"
                 )
-                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tmp:
-                    tmp.write(content)
-                    tmp_p = Path(tmp.name)
-                try:
-                    self.vector_store.add_document(
-                        tmp_p,
-                        metadata={
-                            "title": item.title,
-                            "url": item.url,
-                            "topic": topic,
-                            "source_type": "auto_cached_web",
-                        }
-                    )
-                finally:
-                    if tmp_p.exists():
-                        tmp_p.unlink()
+                doc_title = f"WebCache: {(item.title or topic)[:60].strip()}"
+                self.vector_store.add_text(
+                    text=content,
+                    doc_name=doc_title,
+                    source_path=item.url,
+                    extension=".txt",
+                    metadata={
+                        "title": item.title,
+                        "url": item.url,
+                        "topic": topic,
+                        "source_type": "auto_cached_web",
+                    },
+                )
         except Exception as e:
             logger.debug("Failed to auto-cache web results: %s", e)
+
+    @staticmethod
+    def _next_note_key(facts: Dict[str, Any]) -> str:
+        """Generates a collision-free note_<N> key even after prior deletions."""
+        max_n = 0
+        for k in facts.keys():
+            m = re.fullmatch(r"note_(\d+)", str(k))
+            if m:
+                max_n = max(max_n, int(m.group(1)))
+        return f"note_{max_n + 1}"
 
     def process_query_stream(
         self,
@@ -125,11 +131,22 @@ class AssistantOrchestrator:
         self.memory_mgr.add_turn("user", clean_q)
 
         # 2. Check for explicit memory commands or automatic worthy facts
-        if clean_q.lower().startswith("remember that ") or clean_q.lower().startswith("remember: "):
-            content = clean_q.split(" ", 2)[-1]
-            key = f"note_{len(self.memory_mgr.get_all_facts()) + 1}"
-            self.memory_mgr.remember_fact(key, content)
-            reply = f"[Memory Saved] I have committed this to my local long-term memory: '{content}'"
+        rem_match = re.match(r"^(?:remember that|remember:)\s*(.*)$", clean_q, re.IGNORECASE)
+        if rem_match:
+            content = rem_match.group(1).strip()
+            if not content:
+                reply = "[Memory Notice] Please specify what you would like me to remember."
+                self.memory_mgr.add_turn("assistant", reply)
+                yield reply
+                return
+            existing_facts = self.memory_mgr.get_all_facts()
+            duplicate = any(str(v).strip().lower() == content.lower() for v in existing_facts.values())
+            if duplicate:
+                reply = f"[Memory Already Saved] I already remember: '{content}'"
+            else:
+                key = self._next_note_key(existing_facts)
+                self.memory_mgr.remember_fact(key, content)
+                reply = f"[Memory Saved] I have committed this to my local long-term memory: '{content}'"
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
@@ -152,8 +169,54 @@ class AssistantOrchestrator:
             self.memory_mgr.add_turn("assistant", full_plan_text)
             return
 
-        # 5. Handle Tools (Time, Application Launcher, System Diagnostics, Calculator)
+        # 5. Handle Tools (Windows Device Controls, Android Companion, System Diagnostics, Calculator)
         clean_q_lower = clean_q.lower()
+
+        def _reply_from_tool(res: Any, title: str) -> str:
+            if res.blocked:
+                return f"🛡️ **[Blocked by Security Policy]:** {res.error}"
+            if res.requires_confirmation:
+                req_id = getattr(res, "approval_request_id", None)
+                suffix = f" (Request ID: `{req_id}` — approve in Devices & Security Dashboard)" if req_id else ""
+                return f"⚠️ **[Approval Required]:** {res.confirmation_prompt}{suffix}"
+            if res.success:
+                return f"**{title}:** {res.output}"
+            return f"**{title} Notice:** {res.error}"
+
+        # 5A. Android Companion Routing
+        if any(tag in clean_q_lower for tag in ["on android", "on my phone", "my phone", "android "]):
+            if any(w in clean_q_lower for w in ["battery", "status", "storage"]):
+                res = self.tool_mgr.execute("android_status", {})
+                reply = _reply_from_tool(res, "Android Status")
+            elif "notify" in clean_q_lower or "notification" in clean_q_lower:
+                msg = re.sub(r".*?(?:notify|notification)\s*(?:me|phone)?\s*(?:with|saying|:)?\s*", "", clean_q, flags=re.IGNORECASE).strip() or clean_q
+                res = self.tool_mgr.execute("android_notify", {"title": "OfflineMind", "message": msg})
+                reply = _reply_from_tool(res, "Android Notification")
+            elif "settings" in clean_q_lower:
+                m_set = re.search(r"settings\s+([a-zA-Z]+)", clean_q_lower)
+                screen = m_set.group(1) if m_set else "wifi"
+                res = self.tool_mgr.execute("android_open_settings", {"screen": screen})
+                reply = _reply_from_tool(res, "Android Settings")
+            elif any(w in clean_q_lower for w in ["open ", "launch ", "start "]):
+                m_app = re.search(r"\b(?:open|launch|start)\s+([a-zA-Z0-9_.\- ]+?)(?:\s+on\s+(?:android|my phone))?$", clean_q_lower)
+                app_target = m_app.group(1).strip() if m_app else ""
+                res = self.tool_mgr.execute("android_app_launch", {"app_or_package": app_target})
+                reply = _reply_from_tool(res, "Android App Launcher")
+            elif "speak" in clean_q_lower or "say " in clean_q_lower:
+                txt = re.sub(r".*?(?:speak|say)\s+", "", clean_q, flags=re.IGNORECASE).strip()
+                res = self.tool_mgr.execute("android_speak", {"text": txt})
+                reply = _reply_from_tool(res, "Android TTS")
+            elif "note" in clean_q_lower or "remind" in clean_q_lower:
+                res = self.tool_mgr.execute("android_note_reminder", {"title": clean_q, "body": clean_q})
+                reply = _reply_from_tool(res, "Android Note")
+            else:
+                res = self.tool_mgr.execute("android_status", {})
+                reply = _reply_from_tool(res, "Android Companion")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        # 5B. Windows Time & Application Controls
         if any(term in clean_q_lower for term in ["what time is it", "current time", "what is the time"]):
             res = self.tool_mgr.execute("time_tool", {})
             if res.success:
@@ -162,27 +225,104 @@ class AssistantOrchestrator:
                 yield reply
                 return
 
-        app_match = re.search(r"\b(open|launch|start)\s+(notepad|calculator|calc|chrome|edge|browser)\b", clean_q_lower)
-        if app_match:
-            app_target = app_match.group(2)
-            res = self.tool_mgr.execute("app_launcher", {"app_name": app_target})
-            reply = f"**Application Launcher:** {res.output}" if res.success else f"**Application Launcher Notice:** {res.error}"
+        if clean_q_lower.startswith(("open website ", "visit website ", "open url ")):
+            url_target = clean_q.split(" ", 2)[-1].strip()
+            res = self.tool_mgr.execute("win_open_website", {"url": url_target})
+            reply = _reply_from_tool(res, "Website Launcher")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if clean_q_lower.startswith("open settings"):
+            parts = clean_q_lower.replace("open settings", "").strip() or "display"
+            res = self.tool_mgr.execute("win_open_settings", {"page": parts})
+            reply = _reply_from_tool(res, "Windows Settings")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        app_match = re.match(r"^(?:open|launch|start)\s+(.+)$", clean_q_lower)
+        if app_match and not clean_q_lower.startswith(("open website", "open url", "open settings")):
+            app_target = app_match.group(1).strip()
+            tool_name = "app_launcher" if app_target in {"notepad", "calculator", "calc", "chrome", "edge", "browser", "explorer"} else "win_app_launch"
+            res = self.tool_mgr.execute(tool_name, {"app_name": app_target})
+            reply = _reply_from_tool(res, "Application Launcher")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        close_match = re.match(r"^(?:close|kill|terminate)\s+(.+)$", clean_q_lower)
+        if close_match:
+            res = self.tool_mgr.execute("win_app_close", {"process_name": close_match.group(1).strip()})
+            reply = _reply_from_tool(res, "Close Application")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if any(term in clean_q_lower for term in ["running processes", "list processes", "active processes"]):
+            res = self.tool_mgr.execute("win_process_list", {})
+            reply = _reply_from_tool(res, "Running Processes")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if clean_q_lower.startswith("remind me to "):
+            rem_title = clean_q[13:].strip()
+            res = self.tool_mgr.execute("win_reminder", {"action": "create", "title": rem_title})
+            reply = _reply_from_tool(res, "Reminder Saved")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if "read clipboard" in clean_q_lower or "what is in my clipboard" in clean_q_lower:
+            res = self.tool_mgr.execute("win_clipboard", {"action": "read"})
+            reply = _reply_from_tool(res, "Clipboard")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if clean_q_lower.startswith("read file "):
+            fpath = clean_q[10:].strip().strip('"').strip("'")
+            res = self.tool_mgr.execute("read_file", {"path": fpath})
+            reply = _reply_from_tool(res, "File Reader")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if clean_q_lower.startswith("delete file "):
+            fpath = clean_q[12:].strip().strip('"').strip("'")
+            res = self.tool_mgr.execute("delete_file", {"path": fpath})
+            reply = _reply_from_tool(res, "Delete File")
+            self.memory_mgr.add_turn("assistant", reply)
+            yield reply
+            return
+
+        if clean_q_lower.startswith("run command "):
+            cmd_str = clean_q[12:].strip()
+            res = self.tool_mgr.execute("win_terminal_command", {"command": cmd_str})
+            reply = _reply_from_tool(res, "Terminal Command")
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
 
         if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets:
-            if any(term in clean_q_lower for term in ["system info", "disk space", "specs"]):
-                res = self.tool_mgr.execute("system_info", {})
+            if any(term in clean_q_lower for term in ["system info", "disk space", "specs", "battery", "cpu", "ram"]):
+                res = self.tool_mgr.execute("win_system_monitor", {})
                 if res.success:
+                    out = res.output
                     reply = (
                         f"**System Diagnostics (Offline):**\n"
-                        f"- OS: {res.output['os']} {res.output['os_release']} ({res.output['architecture']})\n"
-                        f"- Disk Storage: {res.output['disk_free_gb']} GB free out of {res.output['disk_total_gb']} GB ({res.output['disk_used_percent']}% used)\n"
-                        f"- Python Runtime: {res.output['python_version']}"
+                        f"- OS: {out['os']} ({out['architecture']})\n"
+                        f"- CPU: {out['cpu_percent']}% ({out['cpu_cores']} cores) | RAM: {out['ram_available_gb']}/{out['ram_total_gb']} GB free ({out['ram_used_percent']}% used)\n"
+                        f"- Disk Storage: {out['disk_free_gb']} GB free out of {out['disk_total_gb']} GB ({out['disk_used_percent']}% used)\n"
+                        f"- Battery: {out['battery_percent']}%" if out.get("battery_percent") is not None else
+                        f"**System Diagnostics (Offline):**\n"
+                        f"- OS: {out['os']} ({out['architecture']})\n"
+                        f"- CPU: {out['cpu_percent']}% ({out['cpu_cores']} cores) | RAM: {out['ram_available_gb']}/{out['ram_total_gb']} GB free ({out['ram_used_percent']}% used)\n"
+                        f"- Disk Storage: {out['disk_free_gb']} GB free out of {out['disk_total_gb']} GB ({out['disk_used_percent']}% used)"
                     )
                 else:
-                    reply = f"Tool Error: {res.error}"
+                    reply = _reply_from_tool(res, "System Diagnostics")
                 self.memory_mgr.add_turn("assistant", reply)
                 yield reply
                 return
@@ -195,18 +335,46 @@ class AssistantOrchestrator:
                     yield reply
                     return
 
-        # 6. Handle Document RAG
+        # 6. Handle Document RAG (explicit routing, attached document, or implicit local doc search)
         rag_context = ""
         rag_citations: List[str] = []
-        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or RouteTarget.RAG in targets or attached_doc_path:
-            rag_results = self.vector_store.search_ranked(resolved_q, top_k=2)
+        rag_not_found = False
+        attached_doc_ids: Optional[List[str]] = None
+
+        if attached_doc_path:
+            try:
+                attached_id = self.vector_store.add_document(attached_doc_path)
+                attached_doc_ids = [attached_id]
+            except Exception as e:
+                err_reply = f"[Document Error] Could not read attached document '{Path(attached_doc_path).name}': {e}"
+                self.memory_mgr.add_turn("assistant", err_reply)
+                yield err_reply
+                return
+
+        explicit_doc_query = bool(
+            intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED
+            or RouteTarget.RAG in targets
+            or attached_doc_path
+        )
+        has_indexed_docs = bool(self.vector_store.list_documents())
+
+        if explicit_doc_query or has_indexed_docs:
+            threshold = 0.22 if explicit_doc_query else 0.28
+            rag_results = self.vector_store.search_ranked(
+                resolved_q,
+                top_k=3,
+                min_score=threshold,
+                doc_ids=attached_doc_ids,
+            )
             if rag_results:
                 rag_context = PromptSanitizer.wrap_with_trust_boundary(
                     LocalVectorStore.format_evidence_provenance(rag_results),
                     TrustLevel.LOCAL_DOCUMENTS,
                     "Local Document Context",
                 )
-                rag_citations = [f"{r.doc_name} (Relevance: {round(r.score, 2)})" for r in rag_results]
+                rag_citations = [f"{r.doc_name} (Chunk #{r.chunk_index + 1}, Relevance: {round(r.score, 2)})" for r in rag_results]
+            elif explicit_doc_query:
+                rag_not_found = True
 
         # 7. Handle Web Search
         web_context = ""
@@ -278,32 +446,59 @@ class AssistantOrchestrator:
             "1. Answer the user's question directly and accurately in the very first sentence.\n"
             "2. Understand the true meaning and intent of the user's question, resolving pronouns and follow-up context.\n"
             "3. If real-time web search results or document context are provided below, they are your primary source of truth. State the current facts accurately.\n"
-            "4. Give short, high-value, and important answers. Avoid rambling, repeating the question, or unnecessary filler words.\n"
-            "5. Use clean formatting: bullet points for lists, bolding for key terms, and short paragraphs.\n"
-            "6. The current year is 2026. NEVER claim 'my knowledge cutoff is December 2023' or 'I don't have information after 2023'. Always utilize the verified web intelligence and knowledge base provided below to answer current questions directly.\n"
-            "7. Never pretend to have real-time information if offline."
+            "4. If the user asks about a document and the retrieved document context does not contain the answer (or no relevant passages were found), explicitly say the information is not present in the documents. NEVER invent document facts.\n"
+            "5. Give short, high-value, and important answers. Avoid rambling, repeating the question, or unnecessary filler words.\n"
+            "6. Use clean formatting: bullet points for lists, bolding for key terms, and short paragraphs.\n"
+            "7. The current year is 2026. NEVER claim 'my knowledge cutoff is December 2023' or 'I don't have information after 2023'. Always utilize the verified web intelligence and knowledge base provided below to answer current questions directly.\n"
+            "8. Never pretend to have real-time information if offline."
         )
 
         user_prompt_sections = []
         if verified_facts_str:
-            user_prompt_sections.append(f"VERIFIED LOCAL KNOWLEDGE:\n{verified_facts_str}")
+            user_prompt_sections.append(
+                PromptSanitizer.wrap_with_trust_boundary(
+                    verified_facts_str,
+                    TrustLevel.MEMORY,
+                    "Verified Local Knowledge",
+                )
+            )
         if rag_context:
             user_prompt_sections.append(f"LOCAL DOCUMENT CONTEXT:\n{rag_context}")
+        elif rag_not_found:
+            user_prompt_sections.append(
+                "LOCAL DOCUMENT CONTEXT:\n"
+                "No relevant passages matching this question were found in the indexed local documents. "
+                "Inform the user clearly that the documents do not contain this information and do not fabricate an answer."
+            )
         if web_context:
             user_prompt_sections.append(f"REAL-TIME WEB SEARCH RESULTS:\n{web_context}")
 
         relevant_mem = self.memory_mgr.get_relevant_memories(clean_q, limit=3)
         if relevant_mem:
-            user_prompt_sections.append("RELEVANT USER MEMORY & PREFERENCES:\n" + "\n".join([f"- {m}" for m in relevant_mem]))
-        elif self.memory_mgr.get_all_facts():
-            user_prompt_sections.append(f"USER PROFILE FACTS:\n{json.dumps(self.memory_mgr.get_all_facts())}")
+            mem_block = "\n".join([f"- {m}" for m in relevant_mem])
+            user_prompt_sections.append(
+                PromptSanitizer.wrap_with_trust_boundary(
+                    mem_block,
+                    TrustLevel.MEMORY,
+                    "Relevant User Memory",
+                )
+            )
 
-        recent_turns = self.memory_mgr.get_conversation_context(limit=4)
-        if len(recent_turns) > 1:
+        all_turns = self.memory_mgr.get_conversation_context()
+        prior_turns = all_turns[:-1] if len(all_turns) > 1 else []
+        if len(prior_turns) > 4:
+            older_summary = self.context_mgr.summarize_older_turns(prior_turns[:-4])
+            if older_summary:
+                user_prompt_sections.append(f"PRIOR CONVERSATION SUMMARY:\n{older_summary}")
+            recent_window = prior_turns[-4:]
+        else:
+            recent_window = prior_turns
+
+        if recent_window:
             history_lines = [
                 f"{t.get('role', 'user').capitalize()}: {t.get('content', '')}"
                 if isinstance(t, dict) else f"{t.role.capitalize()}: {t.content}"
-                for t in recent_turns[:-1]
+                for t in recent_window
             ]
             if history_lines:
                 user_prompt_sections.append("RECENT CONVERSATION:\n" + "\n".join(history_lines))
@@ -312,6 +507,7 @@ class AssistantOrchestrator:
         final_prompt = "\n\n".join(user_prompt_sections)
 
         # 9. Stream from Local LLM Provider
+        core_response_text = ""
         full_response_text = ""
         if self.model_mgr.active_provider.is_available():
             try:
@@ -322,12 +518,14 @@ class AssistantOrchestrator:
                     num_predict=450,
                     repeat_penalty=1.15,
                 ):
+                    core_response_text += token
                     full_response_text += token
                     yield token
             except Exception as e:
                 logger.warning("Local LLM stream interrupted: %s", e)
                 fallback = f"\n[Model connection error: {e}]"
                 yield fallback
+                core_response_text += fallback
                 full_response_text += fallback
         else:
             # Fallback when no local model daemon is active
@@ -335,7 +533,12 @@ class AssistantOrchestrator:
                 "[Notice]: Local model daemon is currently not running.\n"
                 "Please run `ollama serve` in PowerShell to activate the local neural model."
             )
+            if rag_context:
+                fallback += f"\n\n**Retrieved Local Document Excerpts:**\n{LocalVectorStore.format_evidence_provenance(rag_results)}"
+            elif rag_not_found:
+                fallback += "\n\nNo relevant passages were found in the indexed local documents."
             yield fallback
+            core_response_text = fallback
             full_response_text = fallback
 
         # 10. Append Citations & Provenance Footnotes
@@ -363,5 +566,5 @@ class AssistantOrchestrator:
         if not verif.is_reliable():
             logger.warning("Response verification issue detected: %s", verif.issues)
 
-        # Record assistant answer in short-term memory
-        self.memory_mgr.add_turn("assistant", full_response_text)
+        # Record clean assistant answer in short-term memory
+        self.memory_mgr.add_turn("assistant", core_response_text or full_response_text)

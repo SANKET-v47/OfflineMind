@@ -23,7 +23,7 @@ class LLMService:
         timeout: float = OLLAMA_TIMEOUT_SEC,
         model_manager: Optional[ModelManager] = None,
     ):
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
         self.model = model
         self.timeout = timeout
         self.model_mgr = model_manager or ModelManager(default_model=model, timeout=timeout)

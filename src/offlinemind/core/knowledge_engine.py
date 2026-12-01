@@ -42,11 +42,30 @@ class KnowledgeEngine:
         category: str = "general",
         confidence: float = 1.0,
     ) -> Fact:
-        """Adds a new fact to the knowledge base."""
+        """Adds a new fact to the knowledge base, avoiding duplicate active rows per (entity, attribute)."""
+        clean_entity = entity.strip()
+        clean_attr = attribute.strip()
+        clean_val = value.strip()
+        if not clean_entity or not clean_attr or not clean_val:
+            raise ValueError("Entity, attribute, and value must be non-empty.")
+
+        existing = self.get_fact(clean_entity, clean_attr)
+        if existing is not None:
+            if existing.value.strip() == clean_val:
+                return existing
+            return self.update_fact(
+                fact_id=existing.id,
+                new_value=clean_val,
+                source=source,
+                source_priority=source_priority,
+                reason="Updated existing active fact",
+                new_confidence=confidence,
+            )
+
         fact = Fact(
-            entity=entity.strip(),
-            attribute=attribute.strip(),
-            value=value.strip(),
+            entity=clean_entity,
+            attribute=clean_attr,
+            value=clean_val,
             source=source.strip(),
             source_priority=source_priority,
             category=category.strip(),

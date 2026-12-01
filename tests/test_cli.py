@@ -74,19 +74,24 @@ def test_cli_history(cli_test_env):
     assert "Springfield Tech" in text
 
 
-def test_interactive_repl_commands(cli_test_env):
+def test_interactive_repl_commands(cli_test_env, monkeypatch):
     from offlinemind.ui.cli import interactive_repl
+    import offlinemind.core.orchestrator as orch_mod
 
-    user_inputs = iter([":web off", ":help", ":clear", ":memory", ":docs", ":quit"])
-    output = StringIO()
+    with tempfile.TemporaryDirectory() as repl_tmp:
+        monkeypatch.setattr(orch_mod, "DATA_DIR", Path(repl_tmp))
+        user_inputs = iter([":web off", ":help", ":clear", ":memory", ":sessions", ":save-session TestChat", ":forget missing_key", ":docs", ":quit"])
+        output = StringIO()
 
-    with patch("builtins.input", side_effect=lambda prompt="": next(user_inputs)), \
-         patch("sys.stdout", output):
-        interactive_repl()
+        with patch("builtins.input", side_effect=lambda prompt="": next(user_inputs)), \
+             patch("sys.stdout", output):
+            interactive_repl()
 
     out_text = output.getvalue()
     assert "Web intelligence disabled" in out_text
     assert "Available commands" in out_text
     assert "Conversation context cleared" in out_text
+    assert "Saved session 'TestChat'" in out_text
+    assert "Memory key 'missing_key' not found" in out_text
     assert "Goodbye!" in out_text
 

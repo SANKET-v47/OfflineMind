@@ -69,14 +69,77 @@ def test_memory_classification_and_relevance():
     imp_temp, _, _ = MemoryManager.classify_statement("What is 25 * 5?")
     assert imp_temp == MemoryImportance.TEMPORARY
 
-    # Relevance retrieval test
+    # Greeting + identity should still extract identity cleanly without trailing clauses
+    imp_hi, key_hi, val_hi = MemoryManager.classify_statement("Hello, my name is Sanket and I love AI")
+    assert imp_hi == MemoryImportance.IMPORTANT
+    assert key_hi == "user_name"
+    assert val_hi == "Sanket"
+
+    # Relevance retrieval test (including synonym and substring support)
     with tempfile.TemporaryDirectory() as tmpdir:
         mm = MemoryManager(memory_dir=tmpdir)
         mm.remember_fact("favorite_programming_language", "Python")
+        mm.remember_fact("college_name", "IIT Bombay")
+        mm.remember_fact("project_stack", "FastAPI and SQLite")
         mm.remember_fact("car_model", "Honda Civic")
 
-        # Query about programming should retrieve Python, NOT Honda Civic
         relevant = mm.get_relevant_memories("What programming language do I prefer?")
         assert len(relevant) >= 1
         assert any("Python" in r for r in relevant)
         assert not any("Honda" in r for r in relevant)
+
+        assert any("IIT Bombay" in r for r in mm.get_relevant_memories("Which university do I attend?"))
+        assert any("SQLite" in r for r in mm.get_relevant_memories("What SQL stack do I use?"))
+
+
+def test_memory_validation_corruption_and_episodic_lifecycle():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mem_dir = Path(tmpdir) / "mem"
+        mem_dir.mkdir(parents=True)
+        # Wrong-type JSON should recover cleanly to empty dict
+        (mem_dir / "user_profile.json").write_text('["not", "a", "dict"]', encoding="utf-8")
+        mm = MemoryManager(memory_dir=mem_dir)
+        assert mm.get_all_facts() == {}
+        assert mm.get_relevant_memories("anything") == []
+
+        # Empty keys/values rejected; non-serializable value doesn't pollute RAM
+        with pytest.raises(ValueError):
+            mm.remember_fact("   ", "val")
+        with pytest.raises(ValueError):
+            mm.remember_fact("valid_key", "   ")
+        with pytest.raises(TypeError):
+            mm.remember_fact("bad_obj", object())
+        assert "bad_obj" not in mm.get_all_facts()
+
+        # Empty turns ignored; whitespace-padded forget_fact works
+        mm.add_turn("", "hi")
+        mm.add_turn("user", "   ")
+        assert mm.get_conversation_context() == []
+
+        mm.remember_fact("spaced_key", "value1")
+        assert mm.update_fact("spaced_key", "value2") is True
+        assert mm.get_all_facts()["spaced_key"] == "value2"
+        assert mm.forget_fact("spaced_key ") is True
+
+        # Episodic rapid saves don't collide, can be restored, searched, exported, and imported
+        mm.add_turn("user", "Let's discuss neural networks.")
+        mm.add_turn("assistant", "Sure, backpropagation is key.")
+        s1 = mm.save_session("Session One")
+        mm.add_turn("user", "Now let's discuss SQLite.")
+        s2 = mm.save_session("Session Two")
+        assert s1 != s2
+        assert len(mm.list_saved_sessions()) == 2
+        assert len(mm.search_sessions("backpropagation")) >= 1
+
+        export_file = Path(tmpdir) / "full_export.json"
+        mm.export_memory(export_file)
+
+        mm.clear_all_memory()
+        assert mm.list_saved_sessions() == []
+
+        mm.import_memory(export_file)
+        assert len(mm.list_saved_sessions()) == 2
+        assert mm.restore_session(s2) is True
+        assert any("SQLite" in t["content"] for t in mm.get_conversation_context())
+        assert mm.delete_session(s1) is True
+        assert len(mm.list_saved_sessions()) == 1

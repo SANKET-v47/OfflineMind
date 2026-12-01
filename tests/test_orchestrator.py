@@ -90,3 +90,56 @@ def test_orchestrator_web_query_when_offline():
         # Must clearly indicate offline notice
         assert "Offline Mode Notice" in reply
         assert "cannot verify today's information" in reply
+
+
+def test_orchestrator_rag_privacy_and_grounding():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        vec_store = LocalVectorStore(tmp / "rag.db")
+        mem_mgr = MemoryManager(tmp / "mem")
+        mem_mgr.remember_fact("bank_pin_hint", "1999 birth year")
+        mem_mgr.remember_fact("note_1", "First note")
+        mem_mgr.remember_fact("note_2", "Second note")
+        mem_mgr.forget_fact("note_1")
+
+        doc = tmp / "apollo.txt"
+        doc.write_text("Project Apollo-X uses ChronoCore v4.2 scheduler.", encoding="utf-8")
+
+        captured = []
+        mock_provider = MagicMock()
+        mock_provider.is_available.return_value = True
+        mock_provider.stream_generate.side_effect = lambda prompt, **kw: captured.append(prompt) or iter(["Answer."])
+
+        model_mgr = MagicMock()
+        model_mgr.active_provider = mock_provider
+
+        net_mgr = InternetManager()
+        net_mgr.set_force_offline(True)
+
+        orch = AssistantOrchestrator(
+            model_manager=model_mgr,
+            internet_manager=net_mgr,
+            vector_store=vec_store,
+            memory_manager=mem_mgr,
+            enable_background_harvester=False,
+        )
+
+        # 1. Explicit remember command must not collide with note_2
+        list(orch.process_query_stream("remember that I use Rust", permit_web=False))
+        facts = mem_mgr.get_all_facts()
+        assert facts["note_2"] == "Second note"
+        assert facts["note_3"] == "I use Rust"
+
+        # 2. Unrelated query must NOT leak private bank_pin_hint
+        list(orch.process_query_stream("What is recursion in Python?", permit_web=False))
+        assert "bank_pin_hint" not in captured[-1]
+        assert "1999 birth year" not in captured[-1]
+
+        # 3. Attached doc path is ingested & used for relevant query, and signals not-found on unrelated doc query
+        out_hit = "".join(orch.process_query_stream("What scheduler does Apollo-X use?", permit_web=False, attached_doc_path=str(doc)))
+        assert "ChronoCore v4.2" in captured[-1]
+        assert "apollo.txt" in out_hit
+
+        out_miss = "".join(orch.process_query_stream("What is the capital of Mars in the document?", permit_web=False, attached_doc_path=str(doc)))
+        assert "do not contain this information" in captured[-1]
+        assert "apollo.txt" not in out_miss

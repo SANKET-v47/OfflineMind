@@ -59,15 +59,19 @@ class AgentExecutor:
             while current_step.retries_left > 0 and not success:
                 try:
                     if current_step.tool_name:
-                        # Tool execution
+                        # Enforce strict permission checks (never auto-confirm Level 2/3 actions)
                         tool_res: ToolResult = self.tool_mgr.execute(
                             current_step.tool_name,
                             current_step.tool_args,
-                            user_confirmed=True,
+                            user_confirmed=False,
                         )
                         if tool_res.success:
                             success = True
                             observation = tool_res.output
+                        elif tool_res.requires_confirmation or tool_res.blocked:
+                            error_msg = tool_res.confirmation_prompt or tool_res.error or "Action blocked or awaiting user approval"
+                            current_step.retries_left = 0
+                            break
                         else:
                             error_msg = tool_res.error or "Tool returned failure"
                             current_step.retries_left -= 1

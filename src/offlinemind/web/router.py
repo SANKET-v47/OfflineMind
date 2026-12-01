@@ -51,6 +51,9 @@ class QueryRouter:
     TOOL_KEYWORDS: Set[str] = {
         "calculate", "run command", "create file", "delete file", "save to file",
         "open browser", "system info", "disk space", "math evaluate",
+        "battery", "cpu", "ram", "running processes", "list processes",
+        "open settings", "remind me", "clipboard", "organize downloads", "organize desktop",
+        "on android", "on my phone", "my phone", "notify phone",
     }
 
     # Semantic entity & leadership patterns requiring live or verified lookup

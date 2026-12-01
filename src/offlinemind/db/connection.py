@@ -19,6 +19,8 @@ class DatabaseManager:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._all_conns: List[sqlite3.Connection] = []
         self.init_db()
 
     def get_connection(self) -> sqlite3.Connection:
@@ -37,6 +39,8 @@ class DatabaseManager:
             conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute("PRAGMA busy_timeout = 10000;")
             self._local.conn = conn
+            with self._conn_lock:
+                self._all_conns.append(conn)
         return self._local.conn
 
     def init_db(self) -> None:
@@ -119,10 +123,14 @@ class DatabaseManager:
         return False
 
     def close(self) -> None:
-        """Closes the current thread's connection."""
-        if hasattr(self._local, "conn") and self._local.conn is not None:
+        """Closes all tracked thread-local SQLite connections."""
+        with self._conn_lock:
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for conn in conns:
             try:
-                self._local.conn.close()
+                conn.close()
             except Exception:
                 pass
+        if hasattr(self._local, "conn"):
             self._local.conn = None

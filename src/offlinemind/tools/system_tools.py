@@ -1,12 +1,16 @@
 """Safe read-only system inspection tools."""
 
 from __future__ import annotations
+import logging
 import os
 import platform
 import shutil
+from pathlib import Path
 from typing import Any, Dict
 
 from offlinemind.tools.base import Tool, ToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class SystemInfoTool(Tool):
@@ -19,6 +23,10 @@ class SystemInfoTool(Tool):
     @property
     def description(self) -> str:
         return "Retrieves CPU architecture, OS platform, memory, and disk capacity."
+
+    @property
+    def permission_action(self) -> str:
+        return "system_info"
 
     def execute(self, **kwargs: Any) -> ToolResult:
         try:
@@ -48,6 +56,10 @@ class TimeTool(Tool):
     @property
     def description(self) -> str:
         return "Returns the current local date, time, and timezone."
+
+    @property
+    def permission_action(self) -> str:
+        return "system_info"
 
     def execute(self, **kwargs: Any) -> ToolResult:
         from datetime import datetime
@@ -81,6 +93,10 @@ class AppLauncherTool(Tool):
     def description(self) -> str:
         return "Safely launches whitelisted local applications (Notepad, Calculator, Browser)."
 
+    @property
+    def permission_action(self) -> str:
+        return "app_launch"
+
     def execute(self, app_name: str = "notepad", **kwargs: Any) -> ToolResult:
         import subprocess
         clean_app = app_name.strip().lower()
@@ -96,13 +112,8 @@ class AppLauncherTool(Tool):
 
         executed_app = None
         for cand in candidates:
-            # Check if binary exists on path or system directory
-            path = shutil.which(cand)
-            if not path and os.name == "nt":
-                # Check standard System32 or ProgramFiles
-                sys32 = Path(os.environ.get("WINDIR", "C:\\Windows")) / "System32" / cand
-                if sys32.exists():
-                    path = str(sys32)
+            from offlinemind.devices.windows.apps import resolve_windows_executable
+            path = resolve_windows_executable(cand)
 
             if path:
                 try:

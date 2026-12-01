@@ -19,11 +19,13 @@ class OllamaProvider(LLMProvider):
     def __init__(
         self,
         model_name: str = "llama3.2:1b",
-        base_url: str = "http://localhost:11434",
+        base_url: str = "http://127.0.0.1:11434",
         timeout: float = 60.0,
     ):
         super().__init__(model_name=model_name, timeout=timeout)
-        self.base_url = base_url.rstrip("/")
+        # Avoid Windows IPv6 ::1 2s stall when 'localhost' is passed
+        normalized = base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
+        self.base_url = normalized
 
     @property
     def provider_name(self) -> str:
@@ -45,15 +47,13 @@ class OllamaProvider(LLMProvider):
         if not self._is_server_reachable():
             return False
         try:
-            resp = requests.get(f"{self.base_url}/api/tags", timeout=2.0)
-            if resp.status_code == 200:
-                models = self.list_models()
-                if models:
-                    # Auto-fallback to available model if configured model is absent
-                    model_base = self.model_name.split(":")[0]
-                    if not any(model_base in m for m in models):
-                        self.model_name = models[0]
-                    return True
+            models = self.list_models()
+            if models:
+                # Auto-fallback to available model if configured model is absent
+                model_base = self.model_name.split(":")[0]
+                if not any(model_base in m for m in models):
+                    self.model_name = models[0]
+                return True
         except Exception as e:
             logger.debug("Ollama is_available probe failed: %s", e)
         return False

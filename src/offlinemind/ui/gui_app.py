@@ -16,6 +16,11 @@ from offlinemind.core.connectivity import ConnectivityMonitor
 from offlinemind.llm.llm_client import LLMService
 from offlinemind.sync.sync_engine import SyncEngine
 from offlinemind.core.orchestrator import AssistantOrchestrator
+from offlinemind.tools.manager import ToolManager
+from offlinemind.control.device_auth import DeviceAuthenticationManager
+from offlinemind.control.emergency import DeviceDisconnectManager
+from offlinemind.bridge.server import AndroidBridgeServer, AndroidBridgeState, get_local_lan_ip
+from offlinemind.ui.device_dashboard import DeviceControlDashboard
 
 
 class OfflineMindGUI(tk.Tk):
@@ -24,8 +29,8 @@ class OfflineMindGUI(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("OfflineMind - Personal AI Assistant (Offline-First)")
-        self.geometry("980x740")
-        self.minsize(800, 600)
+        self.geometry("1120x760")
+        self.minsize(960, 620)
 
         # Initialize Backend Components
         self.db = DatabaseManager(DB_PATH)
@@ -37,11 +42,36 @@ class OfflineMindGUI(tk.Tk):
         self.llm = LLMService()
         self.sync_engine = SyncEngine(self.db, self.ke, self.bm, self.monitor)
 
+        # Security & Cross-Device Control Layer
+        self.tool_mgr = ToolManager(db=self.db)
+        self.device_auth_mgr = DeviceAuthenticationManager(db=self.db)
+        self.device_disconnect_mgr = DeviceDisconnectManager()
+
         # Unified Orchestrator (RAG, Web Search, Memory, Tools, Local LLM)
         self.orchestrator = AssistantOrchestrator(
             model_manager=self.llm.model_mgr,
+            tool_manager=self.tool_mgr,
             knowledge_engine=self.ke,
             web_search_enabled=True,
+        )
+
+        # Local LAN Android Bridge (not exposed publicly; started on demand from Dashboard)
+        self.bridge_state = AndroidBridgeState(
+            auth_mgr=self.device_auth_mgr,
+            disconnect_mgr=self.device_disconnect_mgr,
+            emergency_ctrl=self.tool_mgr.emergency_ctrl,
+            protector=self.tool_mgr.protector,
+            audit_logger=self.tool_mgr.audit_logger,
+            memory_mgr=self.orchestrator.memory_mgr,
+            lan_only=True,
+        )
+        self.tool_mgr.attach_bridge_state(self.bridge_state)
+        self.bridge_server = AndroidBridgeServer(
+            state=self.bridge_state,
+            host=get_local_lan_ip(),
+            port=8770,
+            use_tls=True,
+            cert_dir=DATA_DIR / "bridge",
         )
 
         # Seed default trusted source if database has none configured
@@ -131,45 +161,51 @@ class OfflineMindGUI(tk.Tk):
 
         btn_new_chat = tk.Button(
             toolbar, text="🗑️ New Chat", bg="#313244", fg="#cdd6f4",
-            font=("Segoe UI", 9), command=self._on_new_chat_clicked, relief="flat", padx=10, pady=4
+            font=("Segoe UI", 9), command=self._on_new_chat_clicked, relief="flat", padx=8, pady=4
         )
-        btn_new_chat.pack(side="left", padx=(0, 6))
+        btn_new_chat.pack(side="left", padx=(0, 4))
 
         self.btn_web_toggle = tk.Button(
-            toolbar, text="🌐 Web: Enabled", bg="#89b4fa", fg="#11111b",
-            font=("Segoe UI", 9, "bold"), command=self._on_toggle_web_clicked, relief="flat", padx=10, pady=4
+            toolbar, text="🌐 Web: ON", bg="#89b4fa", fg="#11111b",
+            font=("Segoe UI", 9, "bold"), command=self._on_toggle_web_clicked, relief="flat", padx=8, pady=4
         )
-        self.btn_web_toggle.pack(side="left", padx=6)
+        self.btn_web_toggle.pack(side="left", padx=4)
 
         btn_memory = tk.Button(
             toolbar, text="🧠 Memory", bg="#cba6f7", fg="#11111b",
-            font=("Segoe UI", 9, "bold"), command=self._show_memory_window, relief="flat", padx=10, pady=4
+            font=("Segoe UI", 9, "bold"), command=self._show_memory_window, relief="flat", padx=8, pady=4
         )
-        btn_memory.pack(side="left", padx=6)
+        btn_memory.pack(side="left", padx=4)
 
         btn_docs = tk.Button(
-            toolbar, text="📄 Documents (RAG)", bg="#f9e2af", fg="#11111b",
-            font=("Segoe UI", 9, "bold"), command=self._show_documents_window, relief="flat", padx=10, pady=4
+            toolbar, text="📄 Docs (RAG)", bg="#f9e2af", fg="#11111b",
+            font=("Segoe UI", 9, "bold"), command=self._show_documents_window, relief="flat", padx=8, pady=4
         )
-        btn_docs.pack(side="left", padx=6)
+        btn_docs.pack(side="left", padx=4)
 
         self.btn_toggle_offline = tk.Button(
             toolbar, text="🔒 Force Offline", bg="#45475a", fg="#cdd6f4",
-            font=("Segoe UI", 9), command=self._on_toggle_offline_clicked, relief="flat", padx=10, pady=4
+            font=("Segoe UI", 9), command=self._on_toggle_offline_clicked, relief="flat", padx=8, pady=4
         )
-        self.btn_toggle_offline.pack(side="left", padx=6)
+        self.btn_toggle_offline.pack(side="left", padx=4)
 
         btn_sync = tk.Button(
-            toolbar, text="🔄 Sync Sources", bg="#313244", fg="#cdd6f4",
-            font=("Segoe UI", 9), command=self._on_sync_clicked, relief="flat", padx=10, pady=4
+            toolbar, text="🔄 Sync", bg="#313244", fg="#cdd6f4",
+            font=("Segoe UI", 9), command=self._on_sync_clicked, relief="flat", padx=8, pady=4
         )
-        btn_sync.pack(side="left", padx=6)
+        btn_sync.pack(side="left", padx=4)
 
         btn_history = tk.Button(
             toolbar, text="📜 History", bg="#313244", fg="#cdd6f4",
-            font=("Segoe UI", 9), command=self._show_history_window, relief="flat", padx=10, pady=4
+            font=("Segoe UI", 9), command=self._show_history_window, relief="flat", padx=8, pady=4
         )
-        btn_history.pack(side="left", padx=6)
+        btn_history.pack(side="left", padx=4)
+
+        btn_devices = tk.Button(
+            toolbar, text="🛡️ Devices & Security", bg="#94e2d5", fg="#11111b",
+            font=("Segoe UI", 9, "bold"), command=self._show_devices_dashboard, relief="flat", padx=8, pady=4
+        )
+        btn_devices.pack(side="left", padx=4)
 
         # 3. Main Chat History
         chat_frame = ttk.Frame(self, style="TFrame")
@@ -262,9 +298,9 @@ class OfflineMindGUI(tk.Tk):
 
             # Update button text
             if is_sim:
-                self.btn_toggle_offline.config(text="🌐 Disable Simulated Offline", bg="#f38ba8", fg="#11111b")
+                self.btn_toggle_offline.config(text="🌐 Sim Offline: ON", bg="#f38ba8", fg="#11111b")
             else:
-                self.btn_toggle_offline.config(text="🌐 Force Simulated Offline", bg="#45475a", fg="#cdd6f4")
+                self.btn_toggle_offline.config(text="🔒 Force Offline", bg="#45475a", fg="#cdd6f4")
 
             # LLM badge
             if ollama_ok:
@@ -305,12 +341,15 @@ class OfflineMindGUI(tk.Tk):
         self.web_enabled_var.set(not curr)
         self.orchestrator.web_search_enabled = not curr
         if not curr:
-            self.btn_web_toggle.config(text="🌐 Web: Enabled", bg="#89b4fa", fg="#11111b")
+            self.btn_web_toggle.config(text="🌐 Web: ON", bg="#89b4fa", fg="#11111b")
         else:
-            self.btn_web_toggle.config(text="🌐 Web: Disabled", bg="#45475a", fg="#cdd6f4")
+            self.btn_web_toggle.config(text="🌐 Web: OFF", bg="#45475a", fg="#cdd6f4")
         self._update_status_badges()
 
     def _on_new_chat_clicked(self):
+        if len(self.orchestrator.memory_mgr.short_term) >= 2:
+            first_msg = self.orchestrator.memory_mgr.short_term[0].content[:40]
+            self.orchestrator.memory_mgr.save_session(f"Chat: {first_msg}")
         self.orchestrator.memory_mgr.clear_short_term()
         self.chat_display.config(state="normal")
         self.chat_display.delete("1.0", tk.END)
@@ -386,6 +425,7 @@ class OfflineMindGUI(tk.Tk):
 
         def process_query():
             self.after(0, self._prepare_assistant_bubble)
+            received_chunks = False
             try:
                 for chunk in self.orchestrator.process_query_stream(
                     query=query,
@@ -393,11 +433,17 @@ class OfflineMindGUI(tk.Tk):
                 ):
                     if self._stop_stream_event.is_set():
                         self.after(0, lambda: self._append_stream_chunk("\n[⏹ Generation stopped by user.]"))
+                        received_chunks = True
                         break
-                    self.after(0, lambda c=chunk: self._append_stream_chunk(c))
+                    if chunk:
+                        received_chunks = True
+                        self.after(0, lambda c=chunk: self._append_stream_chunk(c))
             except Exception as e:
+                received_chunks = True
                 self.after(0, lambda err=e: self._append_stream_chunk(f"\n[Error: {err}]"))
 
+            if not received_chunks:
+                self.after(0, lambda: self._append_stream_chunk("[No response generated by local model. Please check Ollama status.]"))
             self.after(0, lambda: self._finish_assistant_stream(None))
             self.after(0, lambda: self.btn_stop.config(state="disabled"))
 
@@ -413,17 +459,25 @@ class OfflineMindGUI(tk.Tk):
     def _prepare_assistant_bubble(self):
         self.chat_display.config(state="normal")
         self.chat_display.insert(tk.END, f"\nOfflineMind\n", "ai_header")
+        self.chat_display.insert(tk.END, "Thinking...", ("provenance", "thinking_placeholder"))
         self.chat_display.see(tk.END)
         self.chat_display.config(state="disabled")
 
+    def _clear_thinking_placeholder(self):
+        ranges = self.chat_display.tag_ranges("thinking_placeholder")
+        if ranges:
+            self.chat_display.delete(ranges[0], ranges[1])
+
     def _append_stream_chunk(self, chunk: str):
         self.chat_display.config(state="normal")
+        self._clear_thinking_placeholder()
         self.chat_display.insert(tk.END, chunk, "ai_body")
         self.chat_display.see(tk.END)
         self.chat_display.config(state="disabled")
 
     def _finish_assistant_stream(self, provenance: Optional[str] = None):
         self.chat_display.config(state="normal")
+        self._clear_thinking_placeholder()
         self.chat_display.insert(tk.END, "\n")
         if provenance:
             self.chat_display.insert(tk.END, f"[{provenance}]\n", "provenance")
@@ -633,46 +687,122 @@ class OfflineMindGUI(tk.Tk):
         return count
 
     def _show_memory_window(self):
-        """Displays memory viewer and editor for long-term user facts."""
+        """Displays memory viewer and editor for long-term user facts and saved episodic sessions."""
         win = tk.Toplevel(self)
-        win.title("🧠 Local Long-Term Memory")
-        win.geometry("680x440")
+        win.title("🧠 Local Long-Term & Episodic Memory")
+        win.geometry("760x520")
         win.configure(bg="#181825")
 
         tk.Label(win, text="Local User Memory", bg="#181825", fg="#cba6f7", font=("Segoe UI", 12, "bold")).pack(pady=(12, 4))
-        tk.Label(win, text="Facts stored locally on your device to personalize offline conversation.", bg="#181825", fg="#a6adc8", font=("Segoe UI", 9)).pack(pady=(0, 10))
+        tk.Label(win, text="Manage facts and saved sessions stored locally on your device.", bg="#181825", fg="#a6adc8", font=("Segoe UI", 9)).pack(pady=(0, 8))
 
-        tree_frame = ttk.Frame(win, padding=10)
-        tree_frame.pack(fill="both", expand=True)
+        notebook = ttk.Notebook(win)
+        notebook.pack(fill="both", expand=True, padx=12, pady=6)
+
+        # Tab 1: Long-Term Facts
+        facts_tab = ttk.Frame(notebook, padding=8)
+        notebook.add(facts_tab, text="Long-Term Facts")
 
         cols = ("Memory Key", "Stored Value")
-        tree = ttk.Treeview(tree_frame, columns=cols, show="headings")
+        tree = ttk.Treeview(facts_tab, columns=cols, show="headings")
         tree.heading("Memory Key", text="Memory Key")
         tree.heading("Stored Value", text="Stored Value")
-        tree.column("Memory Key", width=180)
-        tree.column("Stored Value", width=420)
+        tree.column("Memory Key", width=200)
+        tree.column("Stored Value", width=470)
 
-        facts = self.orchestrator.memory_mgr.get_all_facts()
-        for k, v in facts.items():
-            tree.insert("", "end", values=(k, str(v)))
+        def refresh_facts():
+            for item in tree.get_children():
+                tree.delete(item)
+            for k, v in self.orchestrator.memory_mgr.get_all_facts().items():
+                tree.insert("", "end", values=(k, str(v)))
+
+        refresh_facts()
 
         tree.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+        scroll = ttk.Scrollbar(facts_tab, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
 
+        # Tab 2: Episodic Sessions
+        sess_tab = ttk.Frame(notebook, padding=8)
+        notebook.add(sess_tab, text="Saved Sessions")
+
+        s_cols = ("Session ID", "Title", "Turns", "Saved At")
+        s_tree = ttk.Treeview(sess_tab, columns=s_cols, show="headings")
+        for c in s_cols:
+            s_tree.heading(c, text=c)
+        s_tree.column("Session ID", width=210)
+        s_tree.column("Title", width=240)
+        s_tree.column("Turns", width=60)
+        s_tree.column("Saved At", width=160)
+
+        def refresh_sessions():
+            for item in s_tree.get_children():
+                s_tree.delete(item)
+            for s in self.orchestrator.memory_mgr.list_saved_sessions():
+                s_tree.insert("", "end", values=(s["session_id"], s["title"], s["turn_count"], s["saved_at"][:19]))
+
+        refresh_sessions()
+
+        s_tree.pack(side="left", fill="both", expand=True)
+        s_scroll = ttk.Scrollbar(sess_tab, orient="vertical", command=s_tree.yview)
+        s_tree.configure(yscrollcommand=s_scroll.set)
+        s_scroll.pack(side="right", fill="y")
+
         btn_box = tk.Frame(win, bg="#181825")
         btn_box.pack(fill="x", padx=14, pady=10)
+
+        def add_or_update_fact():
+            from tkinter import simpledialog
+            sel = tree.selection()
+            init_key = str(tree.item(sel[0])["values"][0]) if sel else ""
+            init_val = str(tree.item(sel[0])["values"][1]) if sel else ""
+            key = simpledialog.askstring("Memory Key", "Enter memory key:", initialvalue=init_key, parent=win)
+            if not key or not key.strip():
+                return
+            val = simpledialog.askstring("Memory Value", f"Enter value for '{key.strip()}':", initialvalue=init_val, parent=win)
+            if val is None or not val.strip():
+                return
+            try:
+                self.orchestrator.memory_mgr.remember_fact(key.strip(), val.strip())
+                refresh_facts()
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not save fact: {e}", parent=win)
 
         def forget_selected():
             sel = tree.selection()
             if not sel:
                 return
-            item = tree.item(sel[0])
-            key = item["values"][0]
+            key = str(tree.item(sel[0])["values"][0])
             self.orchestrator.memory_mgr.forget_fact(key)
-            tree.delete(sel[0])
+            refresh_facts()
             messagebox.showinfo("Memory Deleted", f"Removed '{key}' from memory.", parent=win)
+
+        def save_current_session():
+            from tkinter import simpledialog
+            if not self.orchestrator.memory_mgr.short_term:
+                messagebox.showinfo("Empty Session", "No active chat turns to save.", parent=win)
+                return
+            title = simpledialog.askstring("Save Session", "Enter a title for this session:", parent=win)
+            if title and title.strip():
+                self.orchestrator.memory_mgr.save_session(title.strip())
+                refresh_sessions()
+
+        def restore_selected_session():
+            sel = s_tree.selection()
+            if not sel:
+                return
+            sid = str(s_tree.item(sel[0])["values"][0])
+            if self.orchestrator.memory_mgr.restore_session(sid):
+                messagebox.showinfo("Session Restored", f"Loaded '{sid}' into active conversation context.", parent=win)
+
+        def delete_selected_session():
+            sel = s_tree.selection()
+            if not sel:
+                return
+            sid = str(s_tree.item(sel[0])["values"][0])
+            if self.orchestrator.memory_mgr.delete_session(sid):
+                refresh_sessions()
 
         def export_mem():
             from tkinter import filedialog
@@ -686,8 +816,29 @@ class OfflineMindGUI(tk.Tk):
                 self.orchestrator.memory_mgr.export_memory(Path(f_path))
                 messagebox.showinfo("Success", f"Memory exported to {Path(f_path).name}", parent=win)
 
-        tk.Button(btn_box, text="🗑️ Forget Selected", bg="#f38ba8", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=4, command=forget_selected).pack(side="left", padx=4)
-        tk.Button(btn_box, text="📤 Export Memory", bg="#89b4fa", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=4, command=export_mem).pack(side="left", padx=4)
+        def import_mem():
+            from tkinter import filedialog
+            f_path = filedialog.askopenfilename(
+                parent=win,
+                title="Import Memory JSON",
+                filetypes=[("JSON Files", "*.json")]
+            )
+            if f_path:
+                try:
+                    self.orchestrator.memory_mgr.import_memory(Path(f_path))
+                    refresh_facts()
+                    refresh_sessions()
+                    messagebox.showinfo("Success", f"Memory imported from {Path(f_path).name}", parent=win)
+                except Exception as e:
+                    messagebox.showerror("Import Error", f"Failed to import memory: {e}", parent=win)
+
+        tk.Button(btn_box, text="➕ Add / Edit Fact", bg="#a6e3a1", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=add_or_update_fact).pack(side="left", padx=3)
+        tk.Button(btn_box, text="🗑️ Forget Fact", bg="#f38ba8", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=forget_selected).pack(side="left", padx=3)
+        tk.Button(btn_box, text="💾 Save Chat", bg="#cba6f7", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=save_current_session).pack(side="left", padx=3)
+        tk.Button(btn_box, text="🔄 Restore Chat", bg="#94e2d5", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=restore_selected_session).pack(side="left", padx=3)
+        tk.Button(btn_box, text="🗑️ Del Session", bg="#eba0ac", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=delete_selected_session).pack(side="left", padx=3)
+        tk.Button(btn_box, text="📤 Export", bg="#89b4fa", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=export_mem).pack(side="left", padx=3)
+        tk.Button(btn_box, text="📥 Import", bg="#f9e2af", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=4, command=import_mem).pack(side="left", padx=3)
 
     def _show_documents_window(self):
         """Displays local RAG document repository manager."""
@@ -768,6 +919,16 @@ class OfflineMindGUI(tk.Tk):
 
         tk.Button(btn_box, text="➕ Ingest Document...", bg="#a6e3a1", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=4, command=add_document).pack(side="left", padx=4)
         tk.Button(btn_box, text="🗑️ Delete Document", bg="#f38ba8", fg="#11111b", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=4, command=delete_document).pack(side="left", padx=4)
+
+    def _show_devices_dashboard(self):
+        """Opens the Windows/Android Device Control & Security Dashboard."""
+        DeviceControlDashboard(
+            self,
+            tool_mgr=self.tool_mgr,
+            auth_mgr=self.device_auth_mgr,
+            disconnect_mgr=self.device_disconnect_mgr,
+            bridge_server=self.bridge_server,
+        )
 
 
 def main():

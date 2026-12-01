@@ -104,29 +104,23 @@ class KnowledgeUpdater:
             return {"success": False, "sources_added": 0, "topic": topic}
 
         ingested = 0
-        import tempfile
-        from pathlib import Path
-
         for item in results:
             content = self.search_provider.fetch_page(item.url)
             if content and len(content.strip()) >= 20:
-                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tmp:
-                    tmp.write(f"Source URL: {item.url}\nTitle: {item.title}\n\n{content}")
-                    tmp_path = Path(tmp.name)
-                try:
-                    self.vector_store.add_document(
-                        tmp_path,
-                        metadata={
-                            "title": item.title,
-                            "url": item.url,
-                            "topic": topic,
-                            "type": "web_ingestion",
-                        }
-                    )
-                    ingested += 1
-                finally:
-                    if tmp_path.exists():
-                        tmp_path.unlink()
+                doc_name = f"WebDoc: {(item.title or topic)[:50].strip()}"
+                self.vector_store.add_text(
+                    text=f"Source URL: {item.url}\nTitle: {item.title}\n\n{content}",
+                    doc_name=doc_name,
+                    source_path=item.url,
+                    extension=".txt",
+                    metadata={
+                        "title": item.title,
+                        "url": item.url,
+                        "topic": topic,
+                        "type": "web_ingestion",
+                    },
+                )
+                ingested += 1
 
         return {
             "success": ingested > 0,

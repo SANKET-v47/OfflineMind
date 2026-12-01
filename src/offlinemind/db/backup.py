@@ -81,7 +81,7 @@ class BackupManager:
         return backups[0] if backups else None
 
     def restore_backup(self, backup_file: Path | str) -> bool:
-        """Restores the database from a verified backup file."""
+        """Restores the database from a verified backup file safely (including WAL mode)."""
         backup_path = Path(backup_file)
         if not backup_path.exists():
             raise FileNotFoundError(f"Backup file not found at {backup_path}")
@@ -97,7 +97,25 @@ class BackupManager:
         finally:
             verify_conn.close()
 
-        # Copy to active database location
-        shutil.copy2(str(backup_path), str(self.db_path))
+        # Remove stale WAL/SHM sidecar files if unlocked, otherwise SQLite online backup overwrites live DB safely
+        wal_file = Path(f"{self.db_path}-wal")
+        shm_file = Path(f"{self.db_path}-shm")
+        try:
+            if wal_file.exists():
+                wal_file.unlink()
+            if shm_file.exists():
+                shm_file.unlink()
+            shutil.copy2(str(backup_path), str(self.db_path))
+        except PermissionError:
+            src_conn = sqlite3.connect(str(backup_path), timeout=15.0)
+            dst_conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+            try:
+                with dst_conn:
+                    src_conn.backup(dst_conn, pages=100)
+                dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            finally:
+                src_conn.close()
+                dst_conn.close()
+
         logger.info("Successfully restored database from %s to %s", backup_path, self.db_path)
         return True

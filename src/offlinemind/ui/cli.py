@@ -224,6 +224,37 @@ def interactive_repl():
                     for k, v in facts.items():
                         print(f"  • {k}: {v}")
                     print()
+            elif user_input.startswith(":forget "):
+                key = user_input[8:].strip()
+                if orchestrator.memory_mgr.forget_fact(key):
+                    print(f"[+] Forgot memory key '{key}'.")
+                else:
+                    print(f"[!] Memory key '{key}' not found.")
+            elif user_input == ":sessions":
+                sessions = orchestrator.memory_mgr.list_saved_sessions()
+                if not sessions:
+                    print("No saved episodic sessions found.")
+                else:
+                    print(f"\nSaved Sessions ({len(sessions)}):")
+                    for s in sessions:
+                        print(f"  • {s['session_id']} | {s['title']} ({s['turn_count']} turns)")
+                    print()
+            elif user_input.startswith(":save-session"):
+                title = user_input[13:].strip() or "CLI Session"
+                sid = orchestrator.memory_mgr.save_session(title)
+                print(f"[+] Saved session '{title}' (ID: {sid}).")
+            elif user_input.startswith(":load-session "):
+                sid = user_input[14:].strip()
+                if orchestrator.memory_mgr.restore_session(sid):
+                    print(f"[+] Restored session '{sid}' into active context.")
+                else:
+                    print(f"[!] Session '{sid}' not found.")
+            elif user_input.startswith(":delete-session "):
+                sid = user_input[16:].strip()
+                if orchestrator.memory_mgr.delete_session(sid):
+                    print(f"[+] Deleted session '{sid}'.")
+                else:
+                    print(f"[!] Session '{sid}' not found.")
             elif user_input == ":docs":
                 docs = orchestrator.vector_store.list_documents()
                 if not docs:

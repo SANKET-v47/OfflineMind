@@ -140,3 +140,16 @@ def test_apply_incoming_fact_scenarios(ke_instance):
     curr_after_review = ke_instance.get_fact("Course", "prerequisite")
     assert curr_after_review.value == "CS103"
     assert curr_after_review.version == 3
+
+
+def test_add_fact_avoids_duplicate_active_rows(ke_instance):
+    f1 = ke_instance.add_fact("User", "city", "Pune", "User")
+    f2 = ke_instance.add_fact("User", "city", "Pune", "User")
+    assert f1.id == f2.id
+
+    f3 = ke_instance.add_fact("User", "city", "Mumbai", "User")
+    assert f3.id == f1.id
+    assert f3.value == "Mumbai"
+    assert f3.version == 2
+    rows = ke_instance.db.fetchall("SELECT * FROM facts WHERE entity = 'User' AND attribute = 'city' AND status = 'ACTIVE';")
+    assert len(rows) == 1

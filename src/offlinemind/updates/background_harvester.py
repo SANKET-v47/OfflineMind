@@ -118,9 +118,7 @@ class BackgroundKnowledgeHarvester:
                 if not item.snippet or len(item.snippet.strip()) < 30:
                     continue
 
-                # Add chunk directly to vector store with rich metadata
-                chunk_id = f"auto_{int(time.time())}_{ingested}"
-                doc_name = f"LiveWeb_{item.title[:40].strip()}"
+                doc_name = f"LiveWeb: {(item.title or topic)[:50].strip()}"
                 content = (
                     f"Title: {item.title}\n"
                     f"URL: {item.url}\n"
@@ -128,26 +126,20 @@ class BackgroundKnowledgeHarvester:
                     f"Content: {item.snippet}"
                 )
 
-                # Ingest into vector store
-                import tempfile
-                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tmp:
-                    tmp.write(content)
-                    tmp_p = Path(tmp.name)
-                try:
-                    self.vector_store.add_document(
-                        tmp_p,
-                        metadata={
-                            "title": item.title,
-                            "url": item.url,
-                            "topic": topic,
-                            "source_type": "background_live_harvest",
-                            "harvested_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                    )
-                    ingested += 1
-                finally:
-                    if tmp_p.exists():
-                        tmp_p.unlink()
+                self.vector_store.add_text(
+                    text=content,
+                    doc_name=doc_name,
+                    source_path=item.url,
+                    extension=".txt",
+                    metadata={
+                        "title": item.title,
+                        "url": item.url,
+                        "topic": topic,
+                        "source_type": "background_live_harvest",
+                        "harvested_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+                ingested += 1
 
             return ingested
         except Exception as e:

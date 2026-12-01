@@ -162,3 +162,32 @@ def test_nested_transaction_savepoints(temp_db_dir):
     assert db.fetchone("SELECT * FROM facts WHERE id = 'child_fail'") is None
     db.close()
 
+
+def test_backup_restore_clears_wal_sidecars(temp_db_dir):
+    db_file = temp_db_dir / "wal_restore.db"
+    backup_dir = temp_db_dir / "backups"
+    db = DatabaseManager(db_file)
+    bm = BackupManager(db_file, backup_dir)
+
+    with db.transaction() as conn:
+        conn.execute(
+            """INSERT INTO facts (id, entity, attribute, value, source, created_at, updated_at)
+               VALUES ('f1', 'Host', 'state', 'original', 'Test', '2026-01-01', '2026-01-01');"""
+        )
+
+    snap = bm.create_backup("pre")
+
+    with db.transaction() as conn:
+        conn.execute("UPDATE facts SET value = 'mutated_in_wal' WHERE id = 'f1';")
+
+    assert (temp_db_dir / "wal_restore.db-wal").exists()
+    assert bm.restore_backup(snap) is True
+    db.close()
+
+    # Re-open and ensure WAL did NOT override restored backup
+    db_after = DatabaseManager(db_file)
+    row = db_after.fetchone("SELECT value FROM facts WHERE id = 'f1';")
+    assert row is not None
+    assert row["value"] == "original"
+    db_after.close()
+
