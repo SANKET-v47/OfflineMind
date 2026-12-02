@@ -36,3 +36,25 @@ def test_unauthorized_deletion_blocked():
     res = deleter.execute(path="C:/important_doc.pdf", user_confirmed=False)
     # Must fail or require user confirmation
     assert res.requires_confirmation is True or res.success is False
+
+
+def test_symlink_escape_rejected():
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    from offlinemind.tools.manager import ToolManager
+    from offlinemind.tools.file_tools import validate_safe_file_path
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        candidate = Path(tmpdir) / "link_to_secret.txt"
+        candidate.write_text("hello", encoding="utf-8")
+
+        with patch.object(Path, "is_symlink", return_value=True):
+            resolved, err = validate_safe_file_path(candidate)
+            assert resolved is None
+            assert err is not None and "symlink" in err.lower()
+
+            tm = ToolManager(audit_log_path=Path(tmpdir) / "sec_audit.jsonl")
+            res = tm.execute("read_file", {"path": str(candidate)})
+            assert res.success is False
+            assert "symlink" in res.error.lower()

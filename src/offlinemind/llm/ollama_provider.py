@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import time
 from typing import Iterator, List, Optional, Any
 from urllib.parse import urlparse
 import requests
@@ -24,6 +25,9 @@ class OllamaProvider(LLMProvider):
     ):
         super().__init__(model_name=model_name, timeout=timeout)
         self.base_url = base_url.rstrip("/")
+        self._last_avail_check: float = 0.0
+        self._last_avail_result: bool = False
+        self._avail_cache_ttl: float = 3.0
 
     @property
     def provider_name(self) -> str:
@@ -41,21 +45,33 @@ class OllamaProvider(LLMProvider):
             return False
 
     def is_available(self) -> bool:
-        """Verifies Ollama daemon is running and has at least one model."""
+        """Verifies Ollama daemon is running and has at least one model (cached briefly)."""
+        now = time.monotonic()
+        if (now - self._last_avail_check) < self._avail_cache_ttl:
+            return self._last_avail_result
+
         if not self._is_server_reachable():
+            self._last_avail_check = now
+            self._last_avail_result = False
             return False
         try:
-            resp = requests.get(f"{self.base_url}/api/tags", timeout=2.0)
+            resp = requests.get(f"{self.base_url}/api/tags", timeout=1.5)
             if resp.status_code == 200:
-                models = self.list_models()
+                data = resp.json()
+                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
                 if models:
                     # Auto-fallback to available model if configured model is absent
                     model_base = self.model_name.split(":")[0]
                     if not any(model_base in m for m in models):
                         self.model_name = models[0]
+                    self._last_avail_check = now
+                    self._last_avail_result = True
                     return True
         except Exception as e:
             logger.debug("Ollama is_available probe failed: %s", e)
+
+        self._last_avail_check = now
+        self._last_avail_result = False
         return False
 
     def list_models(self) -> List[str]:
@@ -77,12 +93,13 @@ class OllamaProvider(LLMProvider):
         **kwargs: Any,
     ) -> str:
         """Executes non-streaming generation."""
-        opts = {"temperature": temperature, "top_p": 0.9, "repeat_penalty": 1.15}
+        opts = {"temperature": temperature, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 2048}
         opts.update(kwargs)
         payload = {
             "model": self.model_name,
             "prompt": prompt,
             "stream": False,
+            "keep_alive": "15m",
             "options": opts,
         }
         if system_prompt:
@@ -101,12 +118,13 @@ class OllamaProvider(LLMProvider):
         **kwargs: Any,
     ) -> Iterator[str]:
         """Streams generated tokens in real time directly from Ollama."""
-        opts = {"temperature": temperature, "top_p": 0.9, "repeat_penalty": 1.15}
+        opts = {"temperature": temperature, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 2048}
         opts.update(kwargs)
         payload = {
             "model": self.model_name,
             "prompt": prompt,
             "stream": True,
+            "keep_alive": "15m",
             "options": opts,
         }
         if system_prompt:
@@ -141,7 +159,8 @@ class OllamaProvider(LLMProvider):
                 "model": self.model_name,
                 "prompt": "hi",
                 "stream": False,
-                "options": {"num_predict": 1},
+                "keep_alive": "15m",
+                "options": {"num_predict": 1, "num_ctx": 2048},
             }
             resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=self.timeout)
             return resp.status_code == 200
