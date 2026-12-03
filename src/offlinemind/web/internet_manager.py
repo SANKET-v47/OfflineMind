@@ -70,9 +70,21 @@ class InternetManager:
         with self._lock:
             return self._simulated_offline
 
+    def set_simulated_offline(self, simulate: bool) -> None:
+        """Compatibility alias for ConnectivityMonitor.set_simulated_offline."""
+        self.set_force_offline(simulate)
+
+    def is_simulated_offline(self) -> bool:
+        """Compatibility alias for ConnectivityMonitor.is_simulated_offline."""
+        return self.is_force_offline()
+
     def on_online(self, callback: Callable[[], None]) -> None:
         with self._lock:
             self._on_online_cbs.append(callback)
+
+    def on_connect(self, callback: Callable[[], None]) -> None:
+        """Compatibility alias for ConnectivityMonitor.on_connect."""
+        self.on_online(callback)
 
     def on_offline(self, callback: Callable[[], None]) -> None:
         with self._lock:
