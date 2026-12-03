@@ -33,12 +33,14 @@ class BackgroundKnowledgeHarvester:
         search_provider: Optional[WebSearchProvider] = None,
         knowledge_engine: Optional[KnowledgeEngine] = None,
         harvest_interval_sec: float = 900.0,  # 15 minutes
+        enabled: bool = True,
     ):
         self.net_mgr = internet_manager
         self.vector_store = vector_store
         self.search_prov = search_provider or DuckDuckGoSearchProvider()
         self.ke = knowledge_engine
         self.harvest_interval_sec = harvest_interval_sec
+        self.enabled = enabled
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -46,6 +48,10 @@ class BackgroundKnowledgeHarvester:
         self._total_ingested_count: int = 0
         self._recent_topics: List[str] = []
         self._is_harvesting_now = False
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Enables or pauses background web harvesting (respects :web on/off)."""
+        self.enabled = bool(enabled)
 
     def start(self) -> None:
         """Starts background harvesting daemon."""
@@ -68,7 +74,7 @@ class BackgroundKnowledgeHarvester:
         self._stop_event.wait(10.0)
 
         while not self._stop_event.is_set():
-            if self.net_mgr.is_online():
+            if self.enabled and self.net_mgr.is_online():
                 try:
                     self.harvest_cycle()
                 except Exception as e:
@@ -79,14 +85,20 @@ class BackgroundKnowledgeHarvester:
 
     def harvest_cycle(self) -> int:
         """Executes a single harvesting pass across core intelligence channels."""
-        if self._is_harvesting_now or not self.net_mgr.is_online():
+        if not self.enabled or self._is_harvesting_now or not self.net_mgr.is_online():
+            return 0
+        if getattr(self.search_prov, "is_rate_limited", lambda: False)():
+            logger.debug("Skipping harvest cycle: search provider is in rate-limit cooldown.")
             return 0
 
         self._is_harvesting_now = True
         added_count = 0
         try:
             for topic in self.CORE_CHANNELS:
-                if self._stop_event.is_set():
+                if self._stop_event.is_set() or not self.enabled:
+                    break
+                if getattr(self.search_prov, "is_rate_limited", lambda: False)():
+                    logger.info("Stopping harvest cycle early due to search provider cooldown.")
                     break
                 ingested = self.ingest_topic_now(topic, max_sources=2)
                 added_count += ingested

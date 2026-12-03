@@ -222,9 +222,11 @@ def interactive_repl():
                     parts = user_input.split()
                     if len(parts) > 1 and parts[1].lower() in ("off", "0", "false"):
                         web_enabled = False
+                        orchestrator.set_web_search_enabled(False)
                         print("[*] Web intelligence disabled (strictly offline).")
                     elif len(parts) > 1 and parts[1].lower() in ("on", "1", "true"):
                         web_enabled = True
+                        orchestrator.set_web_search_enabled(True)
                         print("[*] Web intelligence enabled (when connected).")
                     else:
                         print(f"[*] Web intelligence is currently: {'ON' if web_enabled else 'OFF'}")

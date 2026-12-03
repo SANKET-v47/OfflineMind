@@ -190,3 +190,56 @@ def test_orchestrator_greeting_fast_path(tmp_path):
     reply = "".join(orch.process_query_stream("hi"))
     assert "OfflineMind" in reply
     mock_provider.stream_generate.assert_not_called()
+
+
+def test_orchestrator_http_202_graceful_fallback_and_web_toggle(tmp_path):
+    from offlinemind.web.search import DuckDuckGoSearchProvider
+
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = True
+    mock_provider.stream_generate.return_value = ["Local ", "answer ", "continues."]
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    net_mgr = InternetManager(check_interval=0.1, probe_timeout=0.1)
+    ddg = DuckDuckGoSearchProvider(max_retries=0, backoff_sec=0.0, cooldown_sec=60.0)
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=net_mgr,
+        search_provider=ddg,
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_web.jsonl"),
+        enable_background_harvester=True,
+    )
+    assert orch.harvester is not None
+
+    with patch.object(net_mgr, "is_online", return_value=True), \
+         patch.object(ddg.session, "post", return_value=MagicMock(status_code=202, headers={}, text="")) as mock_post:
+        reply = "".join(orch.process_query_stream("What is the latest AI news today?", permit_web=True))
+        # Single request (not duplicated by proactive block), clear notice, local LLM continues
+        assert mock_post.call_count == 1
+        assert "[Web Search Notice]" in reply
+        assert "202" in reply
+        assert "Local answer continues." in reply
+
+        # :web off disables both orchestrator and harvester cleanly
+        orch.set_web_search_enabled(False)
+        assert orch.web_search_enabled is False
+        assert orch.harvester.enabled is False
+        ddg._cooldown_until = 0.0
+        _ = "".join(orch.process_query_stream("What is the latest AI news today?", permit_web=False))
+        assert mock_post.call_count == 1
+
+    orch.harvester.stop()
+    net_mgr.stop()
+
+
+def test_orchestrator_default_disables_background_harvester(tmp_path):
+    orch = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_def.jsonl"),
+    )
+    assert orch.harvester is None
+    orch.net_mgr.stop()

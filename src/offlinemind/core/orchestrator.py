@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Dict, Any
 
-from offlinemind.config import DATA_DIR
+from offlinemind.config import DATA_DIR, ENABLE_BACKGROUND_HARVESTER
 from offlinemind.llm.model_manager import ModelManager
 from offlinemind.web.internet_manager import InternetManager, InternetState
 from offlinemind.web.normalizer import QueryNormalizer
@@ -42,7 +42,7 @@ class AssistantOrchestrator:
         tool_manager: Optional[ToolManager] = None,
         knowledge_engine: Optional[KnowledgeEngine] = None,
         web_search_enabled: bool = True,
-        enable_background_harvester: bool = True,
+        enable_background_harvester: bool = ENABLE_BACKGROUND_HARVESTER,
         confirmation_callback: Optional[Callable[[str], bool]] = None,
     ):
         self.model_mgr = model_manager or ModelManager()
@@ -60,7 +60,7 @@ class AssistantOrchestrator:
         self.context_mgr = ContextManager()
         self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr)
 
-        # Background Continuous Self-Updating Harvester
+        # Background Continuous Self-Updating Harvester (opt-in via config/flag)
         self.harvester = None
         if enable_background_harvester:
             try:
@@ -69,10 +69,17 @@ class AssistantOrchestrator:
                     vector_store=self.vector_store,
                     search_provider=self.search_prov,
                     knowledge_engine=self.ke,
+                    enabled=web_search_enabled,
                 )
                 self.harvester.start()
             except Exception as e:
                 logger.debug("Background harvester initialization skipped: %s", e)
+
+    def set_web_search_enabled(self, enabled: bool) -> None:
+        """Updates web search permission across orchestrator and background harvester."""
+        self.web_search_enabled = bool(enabled)
+        if self.harvester is not None and hasattr(self.harvester, "set_enabled"):
+            self.harvester.set_enabled(self.web_search_enabled)
 
     def _auto_cache_web_results(self, topic: str, results: List[SearchResultItem]) -> None:
         """Asynchronously updates local vector database with fresh web search snippets."""
@@ -393,6 +400,7 @@ class AssistantOrchestrator:
         # 7. Handle Web Search
         web_context = ""
         web_citations: List[SearchResultItem] = []
+        web_attempted = False
         if (intent == RouteIntent.WEB_REQUIRED or RouteTarget.WEB in targets) and self.web_search_enabled and permit_web:
             if not self.net_mgr.is_online():
                 offline_warning = (
@@ -402,6 +410,7 @@ class AssistantOrchestrator:
                 )
                 yield offline_warning
             else:
+                web_attempted = True
                 search_query = resolved_q
                 if len(search_query.split()) <= 4:
                     for t in reversed(recent_turns):
@@ -421,9 +430,20 @@ class AssistantOrchestrator:
                     web_context = PromptSanitizer.wrap_with_trust_boundary(raw_snippets, TrustLevel.WEB_CONTENT, "Real-Time Web Results")
                     import threading
                     threading.Thread(target=self._auto_cache_web_results, args=(search_query, results), daemon=True).start()
+                else:
+                    search_notice = getattr(self.search_prov, "last_status_message", None)
+                    if search_notice:
+                        yield f"[Web Search Notice]: {search_notice}\n\n"
 
-        # Proactive web intelligence: when online, fetch live data for questions touching real-world entities or post-2023 topics
-        if not web_context and self.web_search_enabled and permit_web and self.net_mgr.is_online():
+        # Proactive web intelligence: skip if already attempted or provider is in rate-limit cooldown
+        if (
+            not web_attempted
+            and not web_context
+            and self.web_search_enabled
+            and permit_web
+            and self.net_mgr.is_online()
+            and not getattr(self.search_prov, "is_rate_limited", lambda: False)()
+        ):
             post_2023_signals = [
                 "deepseek", "grok", "gemini", "claude", "copilot", "qwen", "mistral",
                 "2024", "2025", "2026", "iphone", "release", "version", "update", "newest",

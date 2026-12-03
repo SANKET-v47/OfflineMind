@@ -48,3 +48,33 @@ def test_harvester_lifecycle_and_status():
 
         status = harvester.get_status()
         assert "is_running" in status
+
+
+def test_harvester_stops_cycle_on_rate_limit_and_respects_disabled(tmp_path):
+    from unittest.mock import patch
+    from offlinemind.web.search import DuckDuckGoSearchProvider
+
+    vs = LocalVectorStore(tmp_path / "vec_rl.db")
+    mock_net = MagicMock()
+    mock_net.is_online.return_value = True
+
+    ddg = DuckDuckGoSearchProvider(max_retries=0, backoff_sec=0.0, cooldown_sec=60.0)
+    harvester = BackgroundKnowledgeHarvester(
+        internet_manager=mock_net,
+        vector_store=vs,
+        search_provider=ddg,
+        harvest_interval_sec=100.0,
+        enabled=True,
+    )
+
+    with patch.object(ddg.session, "post", return_value=MagicMock(status_code=202, headers={}, text="")) as mock_post:
+        added = harvester.harvest_cycle()
+        assert added == 0
+        # Must abort after Topic 1 hits HTTP 202 instead of repeating across all 3 CORE_CHANNELS
+        assert mock_post.call_count == 1
+
+        # Respects :web off via set_enabled(False)
+        ddg._cooldown_until = 0.0
+        harvester.set_enabled(False)
+        assert harvester.harvest_cycle() == 0
+        assert mock_post.call_count == 1
