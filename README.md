@@ -141,6 +141,7 @@ python run_cli.py add-fact "User" "advisor" "Dr. Elena Rostova" --priority 85
 # Launch interactive shell
 python run_cli.py
 ```
+<img width="917" height="463" alt="{1F51526B-01CD-436E-A272-E57C07909DD0}" src="https://github.com/user-attachments/assets/8589e527-572e-41ae-8a15-8cb967b1e90b" />
 
 ### 3. Standalone Mock Server
 Run the mock trusted authority server for offline testing or demonstrations:
