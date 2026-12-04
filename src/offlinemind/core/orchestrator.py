@@ -155,6 +155,51 @@ class AssistantOrchestrator:
         return self.tool_mgr.execute(tool_name, arguments, approval_token=token)
 
     @staticmethod
+    def _is_personal_memory_query(query: str) -> bool:
+        """Returns True when the user asks about their own identity, profile, or saved personal notes."""
+        q = query.strip().lower()
+        personal_patterns = (
+            r"\bwho am i\b",
+            r"\bwhat(?:'s| is) my name\b",
+            r"\bwhat do you know about me\b",
+            r"\btell me about me\b",
+            r"\bwhat do you remember\b",
+            r"\bwhat did i (?:tell|ask) you\b",
+            r"\bmy saved memory\b",
+            r"\bmy profile\b",
+        )
+        return any(re.search(pat, q) for pat in personal_patterns)
+
+    @staticmethod
+    def _should_use_rag(
+        query: str,
+        attached_doc_path: Optional[str],
+        intent: RouteIntent,
+        targets: List[RouteTarget],
+    ) -> bool:
+        """Determines whether document retrieval should run without polluting general chat or greetings."""
+        if attached_doc_path:
+            return True
+
+        q = query.strip().lower()
+        explicit_doc_patterns = (
+            r"\b(?:attached|uploaded|this|the|my|our)\s+(?:document|documents|doc|docs|file|files|pdf|notes|syllabus|handbook|paper|report)\b",
+            r"\bsummari[sz]e\s+(?:the\s+|my\s+|this\s+|attached\s+)?(?:document|doc|file|pdf|notes|attachment)\b",
+            r"\b(?:in|from|based on|according to)\s+(?:the\s+|my\s+|this\s+)?(?:document|documents|doc|docs|file|pdf|notes|attachment|rag)\b",
+            r"\b(?:document|rag)\s+(?:search|context|summary|content)\b",
+            r"\bmy\s+attachment\b",
+        )
+        if any(re.search(pat, q) for pat in explicit_doc_patterns):
+            return True
+
+        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED and any(
+            kw in q for kw in ("syllabus", "handbook", "rag", "pdf", "docx", "attached", "uploaded", "my notes", "my document")
+        ):
+            return True
+
+        return False
+
+    @staticmethod
     def _extract_math_expression(text: str) -> Optional[str]:
         """Extracts a clean mathematical expression from natural-language math requests."""
         cleaned = text.strip().rstrip("?.!").strip()
@@ -267,10 +312,14 @@ class AssistantOrchestrator:
 
         # 2. Check for explicit memory commands or automatic worthy facts
         if clean_q.lower().startswith("remember that ") or clean_q.lower().startswith("remember: "):
-            content = clean_q.split(" ", 2)[-1]
-            key = f"note_{len(self.memory_mgr.get_all_facts()) + 1}"
+            content = clean_q.split(" ", 2)[-1].strip()
+            existing_facts = self.memory_mgr.get_all_facts()
+            idx = len(existing_facts) + 1
+            while f"note_{idx}" in existing_facts:
+                idx += 1
+            key = f"note_{idx}"
             self.memory_mgr.remember_fact(key, content)
-            reply = f"[Memory Saved] I have committed this to my local long-term memory: '{content}'"
+            reply = f"I have committed this to my local long-term memory: \"{content}\""
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
@@ -384,18 +433,96 @@ class AssistantOrchestrator:
                     yield reply
                     return
 
-        # 6. Handle Document RAG
+        # 6. Handle Document RAG (Strictly scoped: only when attached or explicitly requested)
+        is_personal_query = self._is_personal_memory_query(clean_q)
+        rag_requested = self._should_use_rag(clean_q, attached_doc_path, intent, targets)
         rag_context = ""
         rag_citations: List[str] = []
-        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or RouteTarget.RAG in targets or attached_doc_path:
-            rag_results = self.vector_store.search_ranked(resolved_q, top_k=2)
+        if rag_requested:
+            rag_results = []
+            attached_doc_id: Optional[str] = None
+            attached_doc_name: Optional[str] = None
+
+            if attached_doc_path:
+                att_path = Path(attached_doc_path)
+                attached_doc_name = att_path.name
+                if att_path.is_file():
+                    resolved_att = str(att_path.resolve())
+                    for existing_doc in self.vector_store.list_documents():
+                        if str(existing_doc.get("path", "")).lower() == resolved_att.lower() or existing_doc.get("name") == attached_doc_name:
+                            attached_doc_id = existing_doc.get("doc_id")
+                            break
+                    if not attached_doc_id:
+                        try:
+                            attached_doc_id = self.vector_store.add_document(att_path)
+                        except Exception as exc:
+                            logger.warning("Failed to ingest attached document %s: %s", attached_doc_path, exc)
+
+                    if attached_doc_id:
+                        ranked_all = self.vector_store.search_ranked(resolved_q, top_k=4, min_score=0.18)
+                        rag_results = [r for r in ranked_all if r.doc_id == attached_doc_id]
+                        if not rag_results:
+                            rag_results = self.vector_store.get_chunks_for_document(attached_doc_id, limit=4)
+                else:
+                    reply = f"I couldn't find the attached file (`{attached_doc_path}`). Please check the file path and attach a valid document."
+                    self.memory_mgr.add_turn("assistant", reply)
+                    yield reply
+                    return
+            else:
+                asks_for_attached = bool(re.search(r"\battached\s+(?:document|doc|file|pdf|notes)\b", clean_q.lower()))
+                stored_docs = self.vector_store.list_documents()
+                if asks_for_attached:
+                    if stored_docs:
+                        names = ", ".join(d["name"] for d in stored_docs[:3])
+                        reply = (
+                            "No document is currently attached to this message, so I cannot read an attached file.\n\n"
+                            f"You do have uploaded documents in your library ({names}). "
+                            "Please attach a file using the attachment button (📎) or ask about one of those uploaded documents by name."
+                        )
+                    else:
+                        reply = (
+                            "No document is currently attached or uploaded yet. "
+                            "Please attach a file using the paperclip button (📎) or upload one in the Documents (RAG) view, and I will gladly read and summarize it."
+                        )
+                    self.memory_mgr.add_turn("assistant", reply)
+                    yield reply
+                    return
+
+                if not stored_docs:
+                    reply = (
+                        "I couldn't find any uploaded or attached documents in your local library yet. "
+                        "Please attach a document or upload one in the Documents (RAG) view first."
+                    )
+                    self.memory_mgr.add_turn("assistant", reply)
+                    yield reply
+                    return
+
+                rag_results = self.vector_store.search_ranked(resolved_q, top_k=3, min_score=0.22)
+                if not rag_results and any(w in clean_q.lower() for w in ("summarize", "summarise", "overview", "summary")):
+                    latest_doc = stored_docs[0]
+                    rag_results = self.vector_store.get_chunks_for_document(latest_doc["doc_id"], limit=4)
+
+                if not rag_results:
+                    doc_names = ", ".join(d["name"] for d in stored_docs[:4])
+                    reply = (
+                        f"I searched your uploaded documents ({doc_names}), but couldn't find relevant content matching your question.\n\n"
+                        "Try asking a more specific question about one of those files or upload the document you want me to check."
+                    )
+                    self.memory_mgr.add_turn("assistant", reply)
+                    yield reply
+                    return
+
             if rag_results:
                 rag_context = PromptSanitizer.wrap_with_trust_boundary(
                     LocalVectorStore.format_evidence_provenance(rag_results),
                     TrustLevel.LOCAL_DOCUMENTS,
                     "Local Document Context",
                 )
-                rag_citations = [f"{r.doc_name} (Relevance: {round(r.score, 2)})" for r in rag_results]
+                seen_docs: set[str] = set()
+                for r in rag_results:
+                    if r.doc_name not in seen_docs:
+                        seen_docs.add(r.doc_name)
+                        rag_citations.append(r.doc_name)
 
         # 7. Handle Web Search
         web_context = ""
@@ -435,10 +562,12 @@ class AssistantOrchestrator:
                     if search_notice:
                         yield f"[Web Search Notice]: {search_notice}\n\n"
 
-        # Proactive web intelligence: skip if already attempted or provider is in rate-limit cooldown
+        # Proactive web intelligence: skip if already attempted, personal/RAG query, or in cooldown
         if (
             not web_attempted
             and not web_context
+            and not is_personal_query
+            and not rag_requested
             and self.web_search_enabled
             and permit_web
             and self.net_mgr.is_online()
@@ -447,8 +576,8 @@ class AssistantOrchestrator:
             post_2023_signals = [
                 "deepseek", "grok", "gemini", "claude", "copilot", "qwen", "mistral",
                 "2024", "2025", "2026", "iphone", "release", "version", "update", "newest",
-                "latest", "today", "yesterday", "current", "recent", "who is", "who won",
-                "news", "price", "specs", "tell me about", "what happened to"
+                "latest", "today", "yesterday", "current", "recent", "who won",
+                "news", "price", "what happened to"
             ]
             clean_lower = clean_q.lower()
             if any(sig in clean_lower for sig in post_2023_signals) and not any(kw in clean_lower for kw in ["calculate", "system info", "what time is it"]):
@@ -464,48 +593,69 @@ class AssistantOrchestrator:
                 except Exception as e:
                     logger.debug("Proactive web search error: %s", e)
 
-        # 7. Check verified local facts from KnowledgeEngine (if configured)
+        # 7. Check verified local facts from KnowledgeEngine (skip on personal-identity or RAG-only prompts)
         verified_facts_str = ""
-        if self.ke:
+        if self.ke and not is_personal_query and not rag_context:
             fact_results = self.ke.search(clean_q, limit=2)
             if fact_results:
-                facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.6]
+                facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.7]
                 if facts_list:
                     verified_facts_str = "\n".join(facts_list)
 
-        # 8. Build Compact Prompt for Fast Local LLM Inference
+        # 8. Build Natural, Offline-First Prompt for Local LLM Inference
         system_prompt = (
-            "You are OfflineMind, a direct, concise personal AI assistant. "
-            "Answer in the very first sentence using short paragraphs or bullet points. "
-            "Prioritize any provided Verified Knowledge, Document Context, or Web Search Results (current year: 2026). "
-            "Never fabricate live facts when offline."
+            "You are OfflineMind, a helpful, private, offline-first local AI assistant.\n"
+            "Guidelines:\n"
+            "- Respond naturally and conversationally, answering the user's actual question directly and accurately.\n"
+            "- Stay strictly within the question's scope (for example, if asked about Earth, answer about Earth—not another planet).\n"
+            "- Use simple, clear language and brief concrete examples or bullet points when explaining concepts.\n"
+            "- Keep answers focused and concise; avoid repetitive introductions, raw metadata, or quoting unrelated earlier messages.\n"
+            "- If a question is ambiguous or lacks needed detail, ask one short clarifying question instead of guessing.\n"
+            "- Be honest about limits: admit when you do not know something, never invent sources, current live facts, acronym expansions, personal details, or document claims, and do not claim cloud-scale capabilities.\n"
+            "- When Document Context is provided, clearly distinguish information supported by the document from general background knowledge."
         )
 
         user_prompt_sections = []
-        if verified_facts_str:
-            user_prompt_sections.append(f"VERIFIED LOCAL KNOWLEDGE:\n{verified_facts_str}")
-        if rag_context:
-            user_prompt_sections.append(f"LOCAL DOCUMENT CONTEXT:\n{rag_context}")
-        if web_context:
-            user_prompt_sections.append(f"REAL-TIME WEB SEARCH RESULTS:\n{web_context}")
-
-        relevant_mem = self.memory_mgr.get_relevant_memories(clean_q, limit=3)
-        if relevant_mem:
-            user_prompt_sections.append("RELEVANT USER MEMORY & PREFERENCES:\n" + "\n".join([f"- {m}" for m in relevant_mem]))
-        elif self.memory_mgr.get_all_facts():
-            user_prompt_sections.append(f"USER PROFILE FACTS:\n{json.dumps(self.memory_mgr.get_all_facts())}")
 
         recent_turns = self.memory_mgr.get_conversation_context(limit=4)
-        if len(recent_turns) > 1:
+        if len(recent_turns) > 1 and not attached_doc_path:
             history_lines = [
                 f"{t.get('role', 'user').capitalize()}: {t.get('content', '')}"
                 if isinstance(t, dict) else f"{t.role.capitalize()}: {t.content}"
                 for t in recent_turns[:-1]
             ]
             if history_lines:
-                user_prompt_sections.append("RECENT CONVERSATION:\n" + "\n".join(history_lines))
+                user_prompt_sections.append("RECENT CONVERSATION (Background only; answer the latest USER MESSAGE):\n" + "\n".join(history_lines))
 
-        user_prompt_sections.append(f"QUESTION: {clean_q}\n\nANSWER (Concise & Direct):")
+        if verified_facts_str:
+            user_prompt_sections.append(f"VERIFIED LOCAL KNOWLEDGE:\n{verified_facts_str}")
+        if rag_context:
+            user_prompt_sections.append(
+                f"LOCAL DOCUMENT CONTEXT (Primary source for this request; summarize/answer directly from this text and distinguish document facts from general knowledge):\n{rag_context}"
+            )
+        if web_context:
+            user_prompt_sections.append(f"REAL-TIME WEB SEARCH RESULTS:\n{web_context}")
+
+        if is_personal_query:
+            all_facts = self.memory_mgr.get_all_facts()
+            if all_facts:
+                mem_lines = [f"- {k.replace('_', ' ')}: {v}" for k, v in all_facts.items()]
+                user_prompt_sections.append(
+                    "SAVED USER MEMORY (Answer strictly using these saved facts; do not invent extra personal details):\n"
+                    + "\n".join(mem_lines)
+                )
+            else:
+                user_prompt_sections.append(
+                    "SAVED USER MEMORY: None recorded yet.\n"
+                    "INSTRUCTION: Tell the user politely that no personal information has been saved in memory yet, "
+                    "do not guess or invent any name or personal details, and mention they can say 'Remember that ...' to save details."
+                )
+        else:
+            relevant_mem = self.memory_mgr.get_relevant_memories(clean_q, limit=3)
+            if relevant_mem:
+                user_prompt_sections.append("RELEVANT USER MEMORY:\n" + "\n".join([f"- {m}" for m in relevant_mem]))
+
+        user_prompt_sections.append(f"USER MESSAGE: {clean_q}\n\nASSISTANT RESPONSE:")
         final_prompt = "\n\n".join(user_prompt_sections)
 
         # 9. Stream from Local LLM Provider
@@ -516,8 +666,8 @@ class AssistantOrchestrator:
                 for token in self.model_mgr.active_provider.stream_generate(
                     prompt=final_prompt,
                     system_prompt=system_prompt,
-                    temperature=0.3 if has_grounding else 0.45,
-                    num_predict=220 if has_grounding else 160,
+                    temperature=0.2 if has_grounding else 0.25,
+                    num_predict=320 if has_grounding else 260,
                     repeat_penalty=1.15,
                 ):
                     full_response_text += token

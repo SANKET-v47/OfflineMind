@@ -28,33 +28,6 @@
       "confidence": 1.0
     },
     {
-      "entity": "User",
-      "attribute": "name",
-      "value": "Sanket",
-      "category": "personal",
-      "source": "User Profile",
-      "source_priority": 95,
-      "confidence": 1.0
-    },
-    {
-      "entity": "User",
-      "attribute": "major",
-      "value": "Computer Science and AI",
-      "category": "academic",
-      "source": "Registration Office",
-      "source_priority": 90,
-      "confidence": 1.0
-    },
-    {
-      "entity": "User",
-      "attribute": "advisor",
-      "value": "Dr. Sarah Vance",
-      "category": "academic",
-      "source": "Student Portal",
-      "source_priority": 85,
-      "confidence": 1.0
-    },
-    {
       "entity": "India",
       "attribute": "capital",
       "value": "New Delhi",

@@ -17,6 +17,7 @@ echo =====================================================================
 echo               OfflineMind - Local Personal AI Assistant
 echo =====================================================================
 echo   Project Root: %CD%
+echo   Ollama URL  : http://127.0.0.1:11434 (auto-started on launch if needed)
 echo.
 echo   1. Start Desktop GUI
 echo   2. Start CLI

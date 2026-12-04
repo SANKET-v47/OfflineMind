@@ -424,24 +424,6 @@ class KnowledgeEngine:
                 "source_priority": 60,
                 "confidence": 1.0,
             },
-            {
-                "entity": "User",
-                "attribute": "major",
-                "value": "Computer Science & Engineering",
-                "category": "personal",
-                "source": "User Profile",
-                "source_priority": 90,
-                "confidence": 1.0,
-            },
-            {
-                "entity": "User",
-                "attribute": "graduation_year",
-                "value": "2027",
-                "category": "personal",
-                "source": "User Profile",
-                "source_priority": 90,
-                "confidence": 1.0,
-            },
         ]
 
         if seed_path and Path(seed_path).exists():
