@@ -59,6 +59,7 @@ class DatabaseManager:
 
         depth = self._local.tx_depth
         sp_name = f"sp_{depth}"
+        entered = False
 
         try:
             if depth == 0:
@@ -66,16 +67,19 @@ class DatabaseManager:
             else:
                 conn.execute(f"SAVEPOINT {sp_name};")
             self._local.tx_depth += 1
+            entered = True
 
             yield conn
 
             self._local.tx_depth -= 1
+            entered = False
             if depth == 0:
                 conn.commit()
             else:
                 conn.execute(f"RELEASE {sp_name};")
         except Exception as e:
-            self._local.tx_depth -= 1
+            if entered:
+                self._local.tx_depth -= 1
             if depth == 0:
                 try:
                     conn.rollback()

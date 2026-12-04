@@ -16,6 +16,8 @@ class DocumentLoader:
         path = Path(file_path).resolve()
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
+        if not path.is_file():
+            raise ValueError(f"Path is not a file: {path}")
 
         ext = path.suffix.lower()
         if ext in (".txt", ".md", ".py", ".json", ".csv", ".yaml", ".yml", ".html", ".rst", ".sql"):

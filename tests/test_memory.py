@@ -80,3 +80,42 @@ def test_memory_classification_and_relevance():
         assert len(relevant) >= 1
         assert any("Python" in r for r in relevant)
         assert not any("Honda" in r for r in relevant)
+
+
+def test_memory_constraint_keys_and_stopword_filtering():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mm = MemoryManager(memory_dir=tmpdir)
+        c1 = "Always use Python type hints!"
+        c2 = "Never use global state names!"
+        assert len(c1) == len(c2)
+
+        res1 = mm.auto_ingest_if_worthy(c1)
+        res2 = mm.auto_ingest_if_worthy(c2)
+        assert res1 is not None and res2 is not None
+        assert res1[1] != res2[1]
+        assert len(mm.get_all_facts()) == 2
+
+        # Stopword-only overlap ("I", "a") should not falsely match unrelated memory
+        mm.remember_fact("car_model", "I drive a Honda Civic")
+        relevant = mm.get_relevant_memories("How do I write a test?")
+        assert not any("Honda" in r for r in relevant)
+
+
+def test_episodic_sessions_and_controls():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mm = MemoryManager(memory_dir=tmpdir)
+        mm.add_turn("user", "First question")
+        s1 = mm.save_session("Session One")
+        mm.add_turn("user", "Second question")
+        s2 = mm.save_session("Session Two")
+
+        assert s1 != s2
+        sessions = mm.list_saved_sessions()
+        assert len(sessions) == 2
+
+        mm.remember_fact("  padded_key  ", "value")
+        assert mm.forget_fact("padded_key") is True
+
+        mm.is_enabled = False
+        mm.add_turn("user", "Should be ignored")
+        assert mm.get_conversation_context() == []

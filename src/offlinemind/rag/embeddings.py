@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
+import hashlib
 import math
 import re
 from typing import List, Dict, Optional, Any
@@ -39,7 +40,15 @@ class LocalHashEmbeddingProvider(EmbeddingProvider):
     """
 
     def __init__(self, dimension: int = 128):
+        if dimension <= 0:
+            raise ValueError("dimension must be a positive integer")
         self.dimension = dimension
+
+    @staticmethod
+    def _stable_bucket(token: str, dimension: int) -> int:
+        """Deterministically maps a token to a bucket index across processes."""
+        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+        return int.from_bytes(digest, "big") % dimension
 
     def embed_text(self, text: str) -> List[float]:
         vec = [0.0] * self.dimension
@@ -48,13 +57,13 @@ class LocalHashEmbeddingProvider(EmbeddingProvider):
 
         # 1. Word level features
         for w in words:
-            h = hash(w) % self.dimension
+            h = self._stable_bucket(w, self.dimension)
             vec[h] += 1.0
 
         # 2. Character 3-gram features
         for i in range(len(clean) - 2):
             trigram = clean[i:i + 3]
-            h = hash(trigram) % self.dimension
+            h = self._stable_bucket(trigram, self.dimension)
             vec[h] += 0.5
 
         # Normalize to unit length
@@ -87,7 +96,9 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
                 timeout=5.0,
             )
             if resp.status_code == 200:
-                return resp.json().get("embedding", [])
+                emb = resp.json().get("embedding", [])
+                if emb:
+                    return emb
         except Exception:
             pass
         return self.fallback.embed_text(text)

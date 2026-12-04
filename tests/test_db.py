@@ -162,3 +162,64 @@ def test_nested_transaction_savepoints(temp_db_dir):
     assert db.fetchone("SELECT * FROM facts WHERE id = 'child_fail'") is None
     db.close()
 
+
+def test_backup_restore_removes_stale_wal_sidecars(temp_db_dir):
+    db_file = temp_db_dir / "wal_main.db"
+    backup_dir = temp_db_dir / "wal_backups"
+    db = DatabaseManager(db_file)
+
+    with db.transaction() as conn:
+        conn.execute(
+            """INSERT INTO facts (id, entity, attribute, value, source, created_at, updated_at)
+               VALUES ('f_wal', 'Host', 'status', 'original', 'Init', '2026-01-01', '2026-01-01');"""
+        )
+
+    backup_mgr = BackupManager(db_file, backup_dir, max_backups=2)
+    snap = backup_mgr.create_backup("wal")
+
+    with db.transaction() as conn:
+        conn.execute("UPDATE facts SET value = 'mutated' WHERE id = 'f_wal';")
+    db.close()
+
+    # Simulate stale WAL/SHM sidecar files left on disk before restore
+    wal_sidecar = Path(f"{db_file}-wal")
+    shm_sidecar = Path(f"{db_file}-shm")
+    wal_sidecar.write_bytes(b"corrupt-stale-wal-bytes")
+    shm_sidecar.write_bytes(b"corrupt-stale-shm-bytes")
+
+    assert backup_mgr.restore_backup(snap) is True
+    assert not wal_sidecar.exists()
+    assert not shm_sidecar.exists()
+
+    db2 = DatabaseManager(db_file)
+    assert db2.integrity_check() is True
+    row = db2.fetchone("SELECT value FROM facts WHERE id = 'f_wal';")
+    assert row is not None and row["value"] == "original"
+    db2.close()
+
+
+def test_transaction_depth_remains_non_negative_on_begin_failure(temp_db_dir, monkeypatch):
+    db = DatabaseManager(temp_db_dir / "tx_err.db")
+    conn = db.get_connection()
+
+    class FailingConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args, **kwargs):
+            if sql == "BEGIN IMMEDIATE;":
+                raise sqlite3.OperationalError("simulated lock")
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def rollback(self):
+            return self._inner.rollback()
+
+    monkeypatch.setattr(db, "get_connection", lambda: FailingConn(conn))
+    with pytest.raises(sqlite3.OperationalError):
+        with db.transaction():
+            pass
+
+    assert getattr(db._local, "tx_depth", 0) == 0
+    monkeypatch.undo()
+    db.close()
+

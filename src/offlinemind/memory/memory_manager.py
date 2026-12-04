@@ -1,6 +1,7 @@
 """Structured 4-Tier Memory System (Short-Term, Long-Term, Episodic, Semantic)."""
 
 from __future__ import annotations
+import hashlib
 import json
 import logging
 import uuid
@@ -89,8 +90,9 @@ class MemoryManager:
         logger.info("Saved long-term fact: %s = %s", key, value)
 
     def forget_fact(self, key: str) -> bool:
-        if key in self.long_term_facts:
-            del self.long_term_facts[key]
+        clean_key = key.strip()
+        if clean_key in self.long_term_facts:
+            del self.long_term_facts[clean_key]
             self._save_long_term()
             return True
         return False
@@ -136,7 +138,8 @@ class MemoryManager:
 
         # Long-Term System Constraints
         if re.search(r"\b(always|never|must)\s+(use|format|avoid|include)\b", lower):
-            key = f"constraint_{len(clean) % 100}"
+            digest = hashlib.blake2b(lower.encode("utf-8"), digest_size=4).hexdigest()
+            key = f"constraint_{digest}"
             return MemoryImportance.LONG_TERM, key, clean
 
         return MemoryImportance.TEMPORARY, None, None
@@ -151,10 +154,19 @@ class MemoryManager:
 
     def get_relevant_memories(self, query: str, limit: int = 3) -> List[str]:
         """Returns only memories relevant to the query based on keyword & semantic token matching."""
-        if not self.is_enabled or not self.long_term_facts:
+        if not self.is_enabled or not self.long_term_facts or limit <= 0 or not query or not query.strip():
             return []
 
-        query_tokens = set(re.findall(r"\w+", query.lower()))
+        stop_words = {
+            "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for",
+            "from", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on",
+            "or", "that", "the", "this", "to", "what", "when", "where", "which",
+            "who", "why", "with", "you", "your",
+        }
+        raw_query_tokens = set(re.findall(r"\w+", query.lower()))
+        query_tokens = raw_query_tokens - stop_words
+        if not query_tokens:
+            query_tokens = raw_query_tokens
         scored_memories: List[Tuple[float, str]] = []
 
         for key, val in self.long_term_facts.items():
@@ -174,7 +186,7 @@ class MemoryManager:
 
     # 3. Episodic Memory (Saved sessions)
     def save_session(self, title: str) -> str:
-        session_id = f"session_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+        session_id = f"session_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}"
         data = {
             "session_id": session_id,
             "title": title,
@@ -205,18 +217,20 @@ class MemoryManager:
 
     # 4. User Controls: Export, Import, Wipe
     def export_memory(self, export_path: Path | str) -> None:
+        export_file = Path(export_path)
+        export_file.parent.mkdir(parents=True, exist_ok=True)
         dump = {
             "long_term_facts": self.long_term_facts,
             "sessions": [s for s in self.list_saved_sessions()],
             "exported_at": datetime.now(timezone.utc).isoformat(),
         }
-        with open(export_path, "w", encoding="utf-8") as f:
+        with open(export_file, "w", encoding="utf-8") as f:
             json.dump(dump, f, indent=2)
 
     def import_memory(self, import_path: Path | str) -> None:
         with open(import_path, "r", encoding="utf-8") as f:
             dump = json.load(f)
-        if "long_term_facts" in dump:
+        if isinstance(dump.get("long_term_facts"), dict):
             self.long_term_facts.update(dump["long_term_facts"])
             self._save_long_term()
 

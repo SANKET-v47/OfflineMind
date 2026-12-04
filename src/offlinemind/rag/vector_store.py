@@ -65,6 +65,7 @@ class LocalVectorStore:
     def _get_conn(self):
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
         try:
             yield conn
             conn.commit()
@@ -106,7 +107,7 @@ class LocalVectorStore:
     def add_document(self, file_path: Path | str, metadata: Optional[Dict[str, Any]] = None) -> str:
         """Loads, chunks, embeds, and stores a document in the vector store."""
         loaded = DocumentLoader.load(file_path)
-        meta = metadata or {}
+        meta = dict(metadata) if metadata else {}
         meta.update({
             "source_path": loaded["file_path"],
             "file_name": loaded["file_name"],
@@ -120,6 +121,8 @@ class LocalVectorStore:
         doc_id = str(uuid.uuid4())
         chunk_texts = [c["text"] for c in chunks]
         embeddings = self.embedder.embed_batch(chunk_texts)
+        if len(embeddings) != len(chunks):
+            raise RuntimeError("Embedding provider returned mismatched embedding count")
 
         with self._get_conn() as conn:
             conn.execute(
@@ -149,8 +152,10 @@ class LocalVectorStore:
 
     def search(self, query: str, top_k: int = 3) -> List[RAGSearchResult]:
         """Performs vector similarity search across all stored document chunks."""
+        if not query or not query.strip() or top_k <= 0:
+            return []
         q_emb = self.embedder.embed_text(query)
-        if not q_emb:
+        if not q_emb or all(v == 0.0 for v in q_emb):
             return []
 
         with self._get_conn() as conn:
@@ -201,7 +206,7 @@ class LocalVectorStore:
     def list_documents(self) -> List[Dict[str, Any]]:
         """Lists all ingested documents."""
         with self._get_conn() as conn:
-            rows = conn.execute("SELECT * FROM rag_documents ORDER BY created_at DESC;").fetchall()
+            rows = conn.execute("SELECT * FROM rag_documents ORDER BY created_at DESC, rowid DESC;").fetchall()
             return [dict(r) for r in rows]
 
     def delete_document(self, doc_id: str) -> bool:

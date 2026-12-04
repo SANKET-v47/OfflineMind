@@ -97,6 +97,11 @@ class BackupManager:
         finally:
             verify_conn.close()
 
+        # Remove stale WAL/SHM sidecar files before replacing the active database
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            sidecar.unlink(missing_ok=True)
+
         # Copy to active database location
         shutil.copy2(str(backup_path), str(self.db_path))
         logger.info("Successfully restored database from %s to %s", backup_path, self.db_path)
