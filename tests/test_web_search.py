@@ -69,3 +69,106 @@ def test_duckduckgo_fetch_page_cleaning(mock_get):
     assert "alert('bad')" not in content
     assert "Navigation Bar" not in content
     assert "Copyright 2026" not in content
+
+
+@patch("requests.Session.post")
+def test_duckduckgo_http_200_challenge_and_non_html_rejected(mock_post):
+    # 1. Challenge / anomaly HTML served with HTTP 200 must never parse as results
+    challenge_html = """
+    <html><body>
+      <div class="anomaly-modal">Please complete the following challenge</div>
+      <a class="result__a" href="https://evil.example/fake">Fake</a>
+      <a class="result__snippet">Should not parse</a>
+    </body></html>
+    """
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        headers={"Content-Type": "text/html; charset=utf-8"},
+        text=challenge_html,
+    )
+    ddg = DuckDuckGoSearchProvider(backoff_sec=0.0, cooldown_sec=60.0)
+    assert ddg.search("latest ai") == []
+    assert ddg.is_rate_limited() is True
+    assert ddg.last_status_message and "challenge" in ddg.last_status_message.lower()
+
+    # 2. Non-HTML content type rejected
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        headers={"Content-Type": "application/json"},
+        text='{"status": "deferred"}',
+    )
+    ddg2 = DuckDuckGoSearchProvider(backoff_sec=0.0, cooldown_sec=0.0)
+    assert ddg2.search("latest ai") == []
+    assert ddg2.last_status_message and "content-type" in ddg2.last_status_message.lower()
+
+
+@patch("requests.Session.post")
+def test_duckduckgo_http_202_handled_explicitly_with_cooldown(mock_post):
+    # Even if HTTP 202 body contains partial anchor tags, do not parse or retry endlessly
+    mock_post.return_value = MagicMock(
+        status_code=202,
+        headers={"Content-Type": "text/html"},
+        text='<div class="anomaly-modal"><a class="result__a" href="https://example.com">Not Ready</a></div>',
+    )
+    ddg = DuckDuckGoSearchProvider(max_retries=2, backoff_sec=0.0, cooldown_sec=60.0)
+
+    first = ddg.search("latest python news")
+    assert first == []
+    assert mock_post.call_count == 1  # No retry loop on HTTP 202
+    assert ddg.is_rate_limited() is True
+    assert ddg.last_status_message and "202" in ddg.last_status_message
+
+    # Subsequent call during cooldown must not send duplicate HTTP requests
+    second = ddg.search("another query")
+    assert second == []
+    assert mock_post.call_count == 1
+
+
+@patch("requests.Session.post")
+def test_duckduckgo_http_429_bounded_retry_and_exhaustion(mock_post):
+    ok_html = """
+    <html><body>
+      <div class="result">
+        <a class="result__a" href="https://docs.python.org">Python Docs</a>
+        <a class="result__snippet">Official Python documentation and guides.</a>
+      </div>
+    </body></html>
+    """
+    # 1. Transient 429 then 200 succeeds cleanly within retry budget
+    mock_post.side_effect = [
+        MagicMock(status_code=429, headers={"Retry-After": "0"}, text="Too Many Requests"),
+        MagicMock(status_code=200, headers={"Content-Type": "text/html"}, text=ok_html),
+    ]
+    ddg = DuckDuckGoSearchProvider(max_retries=2, backoff_sec=0.0, cooldown_sec=60.0)
+    res = ddg.search("python docs")
+    assert len(res) == 1
+    assert res[0].title == "Python Docs"
+    assert ddg.last_status_message is None
+    assert mock_post.call_count == 2
+
+    # 2. Persistent 429 exhausts bounded retries without infinite loop
+    mock_post.reset_mock()
+    mock_post.side_effect = None
+    mock_post.return_value = MagicMock(status_code=429, headers={}, text="Rate limited")
+    ddg2 = DuckDuckGoSearchProvider(max_retries=2, backoff_sec=0.0, cooldown_sec=60.0)
+    assert ddg2.search("rate limit test") == []
+    assert mock_post.call_count == 3  # 1 initial + 2 retries
+    assert ddg2.is_rate_limited() is True
+    assert ddg2.last_status_message and "429" in ddg2.last_status_message
+
+
+@patch("requests.Session.post")
+def test_duckduckgo_connection_failures_bounded(mock_post):
+    import requests
+
+    mock_post.side_effect = requests.ConnectionError("DNS resolution failed")
+    ddg = DuckDuckGoSearchProvider(max_retries=1, backoff_sec=0.0)
+    assert ddg.search("offline host") == []
+    assert mock_post.call_count == 2
+    assert ddg.last_status_message and "connection error" in ddg.last_status_message.lower()
+
+    mock_post.reset_mock()
+    mock_post.side_effect = requests.Timeout("Read timed out")
+    assert ddg.search("slow host") == []
+    assert mock_post.call_count == 2
+    assert ddg.last_status_message and "timeout" in ddg.last_status_message.lower()

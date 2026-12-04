@@ -64,3 +64,98 @@ def test_vector_store_ingestion_and_search():
         deleted = store.delete_document(doc_id)
         assert deleted is True
         assert len(store.list_documents()) == 0
+
+
+def test_embeddings_deterministic_across_processes():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    sample = "OfflineMind deterministic quantum RAG persistence test"
+    expected = LocalHashEmbeddingProvider(dimension=128).embed_text(sample)
+
+    script = (
+        "import json, sys; "
+        "from offlinemind.rag.embeddings import LocalHashEmbeddingProvider; "
+        "print(json.dumps(LocalHashEmbeddingProvider(128).embed_text(sys.argv[1])))"
+    )
+    vectors = []
+    src_path = str((Path(__file__).resolve().parent.parent / "src").resolve())
+    for seed in ("1", "424242"):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = src_path
+        proc = subprocess.run(
+            [sys.executable, "-c", script, sample],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        vectors.append(json.loads(proc.stdout.strip()))
+
+    assert vectors[0] == expected
+    assert vectors[1] == expected
+
+
+def test_rag_retrieval_persists_across_restarts():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "persisted_rag.db"
+        doc_file = Path(tmpdir) / "architecture.txt"
+        doc_file.write_text(
+            "OfflineMind uses SQLite FTS5 and local deterministic vector embeddings for document search.",
+            encoding="utf-8",
+        )
+
+        ingest_code = (
+            "import sys; "
+            "from offlinemind.rag.vector_store import LocalVectorStore; "
+            "s = LocalVectorStore(sys.argv[1]); "
+            "s.add_document(sys.argv[2])"
+        )
+        query_code = (
+            "import json, sys; "
+            "from offlinemind.rag.vector_store import LocalVectorStore; "
+            "s = LocalVectorStore(sys.argv[1]); "
+            "hits = s.search_ranked('deterministic vector embeddings', top_k=1); "
+            "print(json.dumps([{'text': h.text, 'score': round(h.score, 6)} for h in hits]))"
+        )
+
+        src_path = str((Path(__file__).resolve().parent.parent / "src").resolve())
+        env1 = os.environ.copy()
+        env1["PYTHONHASHSEED"] = "17"
+        env1["PYTHONPATH"] = src_path
+        subprocess.run(
+            [sys.executable, "-c", ingest_code, str(db_path), str(doc_file)],
+            env=env1,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+
+        env2 = os.environ.copy()
+        env2["PYTHONHASHSEED"] = "987654"
+        env2["PYTHONPATH"] = src_path
+        proc = subprocess.run(
+            [sys.executable, "-c", query_code, str(db_path)],
+            env=env2,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        hits = json.loads(proc.stdout.strip())
+        assert len(hits) == 1
+        assert "deterministic vector embeddings" in hits[0]["text"]
+        assert hits[0]["score"] > 0.3

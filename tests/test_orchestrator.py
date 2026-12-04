@@ -90,3 +90,156 @@ def test_orchestrator_web_query_when_offline():
         # Must clearly indicate offline notice
         assert "Offline Mode Notice" in reply
         assert "cannot verify today's information" in reply
+
+
+def test_orchestrator_calculator_natural_language_variants(tmp_path):
+    orch = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_calc.jsonl"),
+        enable_background_harvester=False,
+    )
+    assert "60" in "".join(orch.process_query_stream("please compute 15 * 4"))
+    assert "20.0" in "".join(orch.process_query_stream("evaluate sqrt(144) + 8"))
+    assert "10.0" in "".join(orch.process_query_stream("what is (25 + 5) / 3?"))
+
+
+def test_orchestrator_enforces_strict_tokens_and_confirmation_workflow(tmp_path):
+    note = tmp_path / "note.txt"
+    note.write_text("original", encoding="utf-8")
+
+    # Even if a caller injects strict_tokens=False, orchestrator upgrades to strict_tokens=True
+    permissive_tm = ToolManager(audit_log_path=tmp_path / "audit_orch.jsonl", strict_tokens=False)
+    orch = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=permissive_tm,
+        enable_background_harvester=False,
+    )
+    assert orch.tool_mgr.strict_tokens is True
+
+    # 1. Safe write to brand-new file runs without confirmation
+    fresh = tmp_path / "fresh.txt"
+    res_new = "".join(orch.process_query_stream(f'write "hello world" to file {fresh}'))
+    assert "File Saved" in res_new
+    assert fresh.read_text(encoding="utf-8") == "hello world"
+
+    # 2. Overwrite existing file without callback -> refused cleanly
+    res_ow_nocb = "".join(orch.process_query_stream(f'write "updated" to file {note}'))
+    assert "Security / Approval Notice" in res_ow_nocb
+    assert note.read_text(encoding="utf-8") == "original"
+
+    # 3. Overwrite with rejecting callback -> refused cleanly
+    res_ow_rej = "".join(orch.process_query_stream(f'write "updated" to file {note}', confirmation_callback=lambda _p: False))
+    assert "rejected by user" in res_ow_rej.lower()
+    assert note.read_text(encoding="utf-8") == "original"
+
+    # 4. Overwrite with approving callback -> succeeds with exact path disclosed
+    prompts = []
+    res_ow_ok = "".join(
+        orch.process_query_stream(
+            f'write "updated" to file {note}',
+            confirmation_callback=lambda p: (prompts.append(p) or True),
+        )
+    )
+    assert "File Saved" in res_ow_ok
+    assert note.read_text(encoding="utf-8") == "updated"
+    assert str(note.resolve()) in prompts[0]
+
+    # 5. Delete file without callback vs approved
+    res_del_nocb = "".join(orch.process_query_stream(f"delete file {fresh}"))
+    assert "Security / Approval Notice" in res_del_nocb
+    assert fresh.exists()
+
+    res_del_ok = "".join(orch.process_query_stream(f"delete file {fresh}", confirmation_callback=lambda _p: True))
+    assert "File Deleted" in res_del_ok
+    assert not fresh.exists()
+
+
+def test_orchestrator_plan_execution_has_no_simulated_text(tmp_path):
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = False
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        vector_store=LocalVectorStore(tmp_path / "rag.db"),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_plan.jsonl"),
+        enable_background_harvester=False,
+    )
+    out = "".join(orch.process_query_stream("Build a Python script to organize notes", permit_web=False))
+    assert "Starting Controlled Plan Execution" in out
+    assert "Completed action" not in out
+
+
+def test_orchestrator_greeting_fast_path(tmp_path):
+    mock_provider = MagicMock()
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_greet.jsonl"),
+        enable_background_harvester=False,
+    )
+    reply = "".join(orch.process_query_stream("hi"))
+    assert "OfflineMind" in reply
+    mock_provider.stream_generate.assert_not_called()
+
+
+def test_orchestrator_http_202_graceful_fallback_and_web_toggle(tmp_path):
+    from offlinemind.web.search import DuckDuckGoSearchProvider
+
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = True
+    mock_provider.stream_generate.return_value = ["Local ", "answer ", "continues."]
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    net_mgr = InternetManager(check_interval=0.1, probe_timeout=0.1)
+    ddg = DuckDuckGoSearchProvider(max_retries=0, backoff_sec=0.0, cooldown_sec=60.0)
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=net_mgr,
+        search_provider=ddg,
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_web.jsonl"),
+        enable_background_harvester=True,
+    )
+    assert orch.harvester is not None
+
+    with patch.object(net_mgr, "is_online", return_value=True), \
+         patch.object(ddg.session, "post", return_value=MagicMock(status_code=202, headers={}, text="")) as mock_post:
+        reply = "".join(orch.process_query_stream("What is the latest AI news today?", permit_web=True))
+        # Single request (not duplicated by proactive block), clear notice, local LLM continues
+        assert mock_post.call_count == 1
+        assert "[Web Search Notice]" in reply
+        assert "202" in reply
+        assert "Local answer continues." in reply
+
+        # :web off disables both orchestrator and harvester cleanly
+        orch.set_web_search_enabled(False)
+        assert orch.web_search_enabled is False
+        assert orch.harvester.enabled is False
+        ddg._cooldown_until = 0.0
+        _ = "".join(orch.process_query_stream("What is the latest AI news today?", permit_web=False))
+        assert mock_post.call_count == 1
+
+    orch.harvester.stop()
+    net_mgr.stop()
+
+
+def test_orchestrator_default_disables_background_harvester(tmp_path):
+    orch = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_def.jsonl"),
+    )
+    assert orch.harvester is None
+    orch.net_mgr.stop()

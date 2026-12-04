@@ -38,6 +38,7 @@ AUTO_SYNC_ON_CONNECT: bool = os.getenv("OFFLINEMIND_AUTO_SYNC", "true").lower() 
 ALLOW_INSECURE_HTTP: bool = os.getenv("OFFLINEMIND_ALLOW_INSECURE_HTTP", "true").lower() in ("true", "1", "yes")
 SYNC_TIMEOUT_SEC: float = float(os.getenv("OFFLINEMIND_SYNC_TIMEOUT", "10.0"))
 MAX_BACKUP_RETENTION: int = int(os.getenv("OFFLINEMIND_MAX_BACKUPS", "10"))
+ENABLE_BACKGROUND_HARVESTER: bool = os.getenv("OFFLINEMIND_BACKGROUND_HARVESTER", "false").lower() in ("true", "1", "yes")
 
 # LLM / Model Provider Settings
 MODEL_PROVIDER: str = os.getenv("MODEL_PROVIDER", "ollama")

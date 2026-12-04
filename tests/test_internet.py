@@ -52,3 +52,31 @@ def test_internet_manager_callbacks():
     with patch.object(mgr, "_execute_probe", return_value=InternetState.OFFLINE):
         mgr.probe_now()
     assert len(offline_called) >= 1
+
+
+def test_internet_manager_connectivity_monitor_compatibility():
+    mgr = InternetManager(check_interval=0.1, probe_timeout=0.1)
+    connect_events = []
+
+    mgr.on_connect(lambda: connect_events.append("connected"))
+
+    # Simulated offline compatibility aliases
+    assert mgr.is_simulated_offline() is False
+    mgr.set_simulated_offline(True)
+    assert mgr.is_simulated_offline() is True
+    assert mgr.is_force_offline() is True
+    assert mgr.is_online() is False
+
+    # While simulated offline, probe must remain OFFLINE and not fire on_connect
+    with patch.object(mgr, "_execute_probe", return_value=InternetState.ONLINE):
+        assert mgr.probe_now() == InternetState.OFFLINE
+    assert connect_events == []
+
+    # Re-enable online probing and trigger OFFLINE -> ONLINE transition
+    mgr.set_simulated_offline(False)
+    assert mgr.is_simulated_offline() is False
+    with patch.object(mgr, "_execute_probe", return_value=InternetState.ONLINE):
+        assert mgr.probe_now() == InternetState.ONLINE
+    assert mgr.is_online() is True
+    assert connect_events == ["connected"]
+    assert mgr._thread is None  # No extra background thread spawned by compatibility methods
