@@ -149,20 +149,34 @@ class MemoryManager:
             return importance, key, val
         return None
 
+    _RETRIEVAL_STOP_WORDS = frozenset({
+        "a", "an", "and", "are", "as", "at", "be", "been", "by", "can", "could",
+        "did", "do", "does", "for", "from", "had", "has", "have", "how", "i",
+        "in", "is", "it", "its", "me", "my", "of", "on", "or", "that", "the",
+        "this", "to", "was", "we", "were", "what", "when", "where", "which",
+        "who", "why", "will", "with", "you", "your",
+    })
+
     def get_relevant_memories(self, query: str, limit: int = 3) -> List[str]:
-        """Returns only memories relevant to the query based on keyword & semantic token matching."""
+        """Returns only memories relevant to the query based on meaningful token matching."""
         if not self.is_enabled or not self.long_term_facts:
             return []
 
-        query_tokens = set(re.findall(r"\w+", query.lower()))
+        raw_tokens = set(re.findall(r"\w+", query.lower()))
+        query_tokens = {t for t in raw_tokens if t not in self._RETRIEVAL_STOP_WORDS and len(t) > 1}
+        if not query_tokens:
+            return []
+
         scored_memories: List[Tuple[float, str]] = []
 
         for key, val in self.long_term_facts.items():
             val_str = str(val)
             mem_text = f"{key.replace('_', ' ')}: {val_str}"
-            mem_tokens = set(re.findall(r"\w+", mem_text.lower()))
+            mem_tokens = {
+                t for t in re.findall(r"\w+", mem_text.lower())
+                if t not in self._RETRIEVAL_STOP_WORDS and len(t) > 1
+            }
 
-            # Token overlap score
             overlap = query_tokens & mem_tokens
             if overlap:
                 score = len(overlap) / max(1, len(query_tokens))

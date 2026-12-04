@@ -46,6 +46,12 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
+call :ensure_ollama
+if %errorlevel% neq 0 (
+    pause
+    exit /b 1
+)
+
 echo [*] Starting OfflineMind Desktop GUI...
 echo.
 "%PYTHON_EXE%" "%~dp0run_gui.py"
@@ -91,4 +97,71 @@ echo "%~1" | findstr /i "WindowsApps" >nul 2>&1
 if %errorlevel% equ 0 goto :eof
 "%~1" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if %errorlevel% equ 0 set "PYTHON_EXE=%~1"
+goto :eof
+
+:ensure_ollama
+echo [*] Checking Ollama server at http://127.0.0.1:11434/api/tags ...
+"%PYTHON_EXE%" -c "import sys, requests; r = requests.get('http://127.0.0.1:11434/api/tags', timeout=1.5); sys.exit(0 if r.status_code == 200 else 1)" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [+] Ollama server is already running.
+    goto :eof
+)
+
+:: Check if ollama.exe process already exists (avoid spawning duplicate instances while warming up)
+set "OLLAMA_RUNNING="
+for /f "tokens=1" %%I in ('tasklist /FI "IMAGENAME eq ollama.exe" /NH 2^>nul') do (
+    if /i "%%~I"=="ollama.exe" set "OLLAMA_RUNNING=1"
+)
+
+if not defined OLLAMA_RUNNING (
+    call :find_ollama
+    if not defined OLLAMA_EXE (
+        echo.
+        echo [ERROR] Ollama is not installed or 'ollama.exe' could not be found.
+        echo Checked PATH and standard installation directories.
+        echo Please install Ollama from https://ollama.com and retry.
+        exit /b 1
+    )
+    echo [*] Starting Ollama server in background ^("%OLLAMA_EXE%"^)...
+    "%PYTHON_EXE%" -c "import subprocess, sys; flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0); subprocess.Popen([sys.argv[1], 'serve'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)" "%OLLAMA_EXE%"
+    if errorlevel 1 (
+        echo [ERROR] Failed to start Ollama background process.
+        exit /b 1
+    )
+) else (
+    echo [*] Ollama process detected; waiting for API readiness...
+)
+
+echo [*] Waiting for Ollama API to respond...
+for /l %%I in (1,1,30) do (
+    "%PYTHON_EXE%" -c "import sys, requests; r = requests.get('http://127.0.0.1:11434/api/tags', timeout=1.5); sys.exit(0 if r.status_code == 200 else 1)" >nul 2>&1
+    if !errorlevel! equ 0 goto :ollama_ready
+    "%PYTHON_EXE%" -c "import time; time.sleep(0.5)" >nul 2>&1
+)
+
+echo.
+echo [ERROR] Ollama did not respond at http://127.0.0.1:11434/api/tags within 15 seconds.
+echo Please verify your Ollama installation and retry.
+exit /b 1
+
+:ollama_ready
+echo [+] Ollama server is ready.
+goto :eof
+
+:find_ollama
+set "OLLAMA_EXE="
+for /f "delims=" %%O in ('where ollama 2^>nul') do (
+    if not defined OLLAMA_EXE call :try_ollama "%%~O"
+)
+if defined OLLAMA_EXE goto :eof
+if defined LOCALAPPDATA call :try_ollama "%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
+if defined OLLAMA_EXE goto :eof
+if defined ProgramFiles call :try_ollama "%ProgramFiles%\Ollama\ollama.exe"
+if defined OLLAMA_EXE goto :eof
+if defined ProgramW6432 call :try_ollama "%ProgramW6432%\Ollama\ollama.exe"
+goto :eof
+
+:try_ollama
+if "%~1"=="" goto :eof
+if exist "%~1" set "OLLAMA_EXE=%~1"
 goto :eof

@@ -185,6 +185,30 @@ class LocalVectorStore:
         filtered = [r for r in results if r.score >= min_score]
         return filtered[:top_k]
 
+    def get_chunks_for_document(self, doc_id: str, limit: int = 4) -> List[RAGSearchResult]:
+        """Returns ordered leading chunks for a specific ingested document (used for document summaries)."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                """SELECT chunk_id, doc_id, doc_name, chunk_index, text, metadata
+                   FROM rag_chunks WHERE doc_id = ? ORDER BY chunk_index ASC LIMIT ?;""",
+                (doc_id, max(1, limit)),
+            ).fetchall()
+        chunks: List[RAGSearchResult] = []
+        for r in rows:
+            meta = json.loads(r["metadata"]) if r["metadata"] else {}
+            chunks.append(
+                RAGSearchResult(
+                    chunk_id=r["chunk_id"],
+                    doc_id=r["doc_id"],
+                    doc_name=r["doc_name"],
+                    text=r["text"],
+                    score=1.0,
+                    chunk_index=r["chunk_index"],
+                    metadata=meta,
+                )
+            )
+        return chunks
+
     @staticmethod
     def format_evidence_provenance(results: List[RAGSearchResult]) -> str:
         """Formats evidence with metadata (filename, chunk index, relevance score) for transparent citations."""

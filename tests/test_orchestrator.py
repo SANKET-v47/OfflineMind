@@ -243,3 +243,91 @@ def test_orchestrator_default_disables_background_harvester(tmp_path):
     )
     assert orch.harvester is None
     orch.net_mgr.stop()
+
+
+def test_orchestrator_no_unwanted_rag_or_profile_leak_on_general_question(tmp_path):
+    vec_store = LocalVectorStore(tmp_path / "rag.db")
+    unrelated_doc = tmp_path / "notes.txt"
+    unrelated_doc.write_text("Linked data project syllabus notes for semester 4.", encoding="utf-8")
+    vec_store.add_document(unrelated_doc)
+
+    mem_mgr = MemoryManager(tmp_path / "mem")
+    mem_mgr.remember_fact("user_name", "Alex")
+    mem_mgr.remember_fact("note_1", "my presentation is tomorrow")
+
+    captured_prompts = []
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = True
+
+    def _capture_generate(**kwargs):
+        captured_prompts.append(kwargs.get("prompt", ""))
+        return ["A linked list is a linear data structure of nodes."]
+
+    mock_provider.stream_generate.side_effect = _capture_generate
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        vector_store=vec_store,
+        memory_manager=mem_mgr,
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_rag_gate.jsonl"),
+        enable_background_harvester=False,
+    )
+
+    reply = "".join(orch.process_query_stream("What is a linked list?", permit_web=False))
+    assert "Document Context" not in reply
+    assert len(captured_prompts) == 1
+    assert "LOCAL DOCUMENT CONTEXT" not in captured_prompts[0]
+    assert "USER PROFILE FACTS" not in captured_prompts[0]
+    assert "Alex" not in captured_prompts[0]
+    orch.net_mgr.stop()
+
+
+def test_orchestrator_attached_doc_summary_and_empty_identity_honesty(tmp_path):
+    vec_store = LocalVectorStore(tmp_path / "rag2.db")
+    doc_path = tmp_path / "brief.txt"
+    doc_path.write_text(
+        "Project OfflineMind runs locally with Ollama, SQLite RAG vectors, and strict single-use tool tokens.",
+        encoding="utf-8",
+    )
+
+    mem_mgr = MemoryManager(tmp_path / "mem")
+    captured_prompts = []
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = True
+
+    def _capture_generate(**kwargs):
+        captured_prompts.append(kwargs.get("prompt", ""))
+        return ["Summary response."]
+
+    mock_provider.stream_generate.side_effect = _capture_generate
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        vector_store=vec_store,
+        memory_manager=mem_mgr,
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_doc.jsonl"),
+        enable_background_harvester=False,
+    )
+
+    # 1. Asking "Who am I?" with empty memory passes explicit honest instruction
+    _ = "".join(orch.process_query_stream("Who am I?", permit_web=False))
+    assert "SAVED USER MEMORY: None recorded yet." in captured_prompts[-1]
+
+    # 2. Asking to summarize attached doc with NO file attached gives honest notice without LLM fabrication
+    no_att_reply = "".join(orch.process_query_stream("Summarize my attached document.", permit_web=False))
+    assert "No document is currently attached" in no_att_reply
+
+    # 3. Attaching a file ingests and injects its chunks cleanly
+    att_reply = "".join(
+        orch.process_query_stream("Summarize my attached document.", permit_web=False, attached_doc_path=str(doc_path))
+    )
+    assert "LOCAL DOCUMENT CONTEXT" in captured_prompts[-1]
+    assert "SQLite RAG vectors" in captured_prompts[-1]
+    assert "brief.txt" in att_reply
+    orch.net_mgr.stop()
