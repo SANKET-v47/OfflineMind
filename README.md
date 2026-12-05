@@ -372,13 +372,7 @@ OfflineMind/
 - **HTTPS Enforcement**: Remote feeds require HTTPS transport (loopback HTTP allowed solely for local mock testing).
 - **Injection Proof**: Full parameterization across all SQL queries; zero string concatenation.
 - **Input Sanitization**: Rejects control characters, null bytes, and out-of-range payloads.
-## 🔒 Security & Privacy
 
-- **100% Local Storage**: All SQLite data files reside locally in `data/`.
-- **Zero Telemetry**: No third-party analytics, metrics collection, or tracking pings.
-- **HTTPS Enforcement**: Remote feeds require HTTPS transport (loopback HTTP allowed solely for local mock testing).
-- **Injection Proof**: Full parameterization across all SQL queries; zero string concatenation.
-- **Input Sanitization**: Rejects control characters, null bytes, and out-of-range payloads.
 
 ---
 
