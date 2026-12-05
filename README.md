@@ -142,6 +142,8 @@ python run_cli.py add-fact "User" "advisor" "Dr. Elena Rostova" --priority 85
 # Launch interactive shell
 python run_cli.py
 ```
+<img width="1554" height="807" alt="{5FDB1133-E53E-4EFC-A49D-9893C62513CA}" src="https://github.com/user-attachments/assets/89be3084-b6af-4950-a1c0-723b67a0d606" />
+
 <img width="917" height="463" alt="{1F51526B-01CD-436E-A272-E57C07909DD0}" src="https://github.com/user-attachments/assets/8589e527-572e-41ae-8a15-8cb967b1e90b" />
 
 ### 3. Standalone Mock Server
