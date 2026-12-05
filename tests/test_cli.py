@@ -18,6 +18,7 @@ def cli_test_env(monkeypatch):
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "cli_test.db"
         backup_dir = Path(tmpdir) / "backups"
+        monkeypatch.setenv("OFFLINEMIND_DATA_DIR", str(Path(tmpdir)))
         monkeypatch.setenv("OFFLINEMIND_DB_PATH", str(db_path))
         monkeypatch.setenv("OFFLINEMIND_BACKUP_DIR", str(backup_dir))
 
@@ -58,10 +59,14 @@ def test_cli_add_fact(cli_test_env):
     )
     cmd_add_fact(args)
     from offlinemind.ui.cli import init_system
-    _, _, current_ke, _, _, _ = init_system()
-    f = current_ke.get_fact("Department", "head")
-    assert f is not None
-    assert f.value == "Dr. Clark"
+    check_db, _, current_ke, check_mon, _, _ = init_system()
+    try:
+        f = current_ke.get_fact("Department", "head")
+        assert f is not None
+        assert f.value == "Dr. Clark"
+    finally:
+        check_mon.stop()
+        check_db.close()
 
 
 def test_cli_history(cli_test_env):

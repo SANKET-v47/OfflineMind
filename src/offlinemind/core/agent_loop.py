@@ -42,6 +42,15 @@ class AgentExecutor:
         confirmation_callback: Optional[Callable[[PlanStep, str], bool]] = None,
     ) -> Iterator[str]:
         """Executes a TaskPlan step-by-step, yielding live status updates and observations."""
+        if not plan.steps:
+            yield "⚠️ **Plan Validation Error:** Cannot execute an empty plan with zero steps.\n"
+            return
+
+        if not getattr(plan, "is_executable", True):
+            yield plan.render_markdown() + "\n\n"
+            yield "ℹ️ **Advisory / Study Plan:** Automated computer-tool execution is disabled for learning and advisory plans. Follow the study steps above directly.\n"
+            return
+
         yield f"**Starting Controlled Plan Execution ({len(plan.steps)} steps):**\n"
         yield plan.render_markdown() + "\n\n"
 
@@ -59,6 +68,7 @@ class AgentExecutor:
 
             # 1. ACT: Execute the step
             success = False
+            rejected_by_user = False
             observation = None
             error_msg = None
             step_start = time.monotonic()
@@ -95,6 +105,7 @@ class AgentExecutor:
                                 break
                             if not approved:
                                 self.tool_mgr.reject_approval(token, reason="User rejected confirmation")
+                                rejected_by_user = True
                                 error_msg = f"Operation rejected by user: {prompt}"
                                 break
 
@@ -138,6 +149,14 @@ class AgentExecutor:
                 current_step.state = StepState.COMPLETED
                 current_step.result = observation
                 yield f"✅ **Step {current_step.step_id} Completed:** {observation}\n\n"
+            elif rejected_by_user:
+                current_step.state = StepState.REJECTED
+                current_step.error = error_msg
+                yield f"⛔ **Step {current_step.step_id} Rejected:** {error_msg}\n\n"
+                for downstream in plan.steps:
+                    if downstream.state == StepState.PENDING:
+                        downstream.state = StepState.BLOCKED
+                break
             else:
                 current_step.state = StepState.FAILED
                 current_step.error = error_msg

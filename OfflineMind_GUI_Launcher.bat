@@ -34,11 +34,16 @@ if not defined PYTHON_EXE (
 
 echo [*] Using Python: "%PYTHON_EXE%"
 
-"%PYTHON_EXE%" -c "import requests, dotenv, pydantic, tkinter" >nul 2>&1
+set "GUI_MODE_FLAG=%~1"
+if /i "%GUI_MODE_FLAG%"=="--legacy" (
+    "%PYTHON_EXE%" -c "import requests, dotenv, pydantic, tkinter" >nul 2>&1
+) else (
+    "%PYTHON_EXE%" -c "import requests, dotenv, pydantic, webview" >nul 2>&1
+)
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] One or more required dependencies are missing for Desktop GUI.
-    echo Required modules: requests, python-dotenv, pydantic, tkinter
+    echo Required modules: requests, python-dotenv, pydantic, pywebview ^(or tkinter with --legacy^)
     echo Please install dependencies manually with:
     echo   "%PYTHON_EXE%" -m pip install -r requirements.txt
     echo.
@@ -52,9 +57,9 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [*] Starting OfflineMind Desktop GUI...
+echo [*] Starting OfflineMind Desktop GUI %GUI_MODE_FLAG% ...
 echo.
-"%PYTHON_EXE%" "%~dp0run_gui.py"
+"%PYTHON_EXE%" "%~dp0run_gui.py" %*
 set "APP_EC=%errorlevel%"
 if %APP_EC% neq 0 (
     echo.
@@ -104,7 +109,7 @@ echo [*] Checking Ollama server at http://127.0.0.1:11434/api/tags ...
 "%PYTHON_EXE%" -c "import sys, requests; r = requests.get('http://127.0.0.1:11434/api/tags', timeout=1.5); sys.exit(0 if r.status_code == 200 else 1)" >nul 2>&1
 if %errorlevel% equ 0 (
     echo [+] Ollama server is already running.
-    goto :eof
+    goto :ollama_ready
 )
 
 :: Check if ollama.exe process already exists (avoid spawning duplicate instances while warming up)
@@ -122,8 +127,8 @@ if not defined OLLAMA_RUNNING (
         echo Please install Ollama from https://ollama.com and retry.
         exit /b 1
     )
-    echo [*] Starting Ollama server in background ^("%OLLAMA_EXE%"^)...
-    "%PYTHON_EXE%" -c "import subprocess, sys; flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0); subprocess.Popen([sys.argv[1], 'serve'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)" "%OLLAMA_EXE%"
+    echo [*] Starting Ollama server in background ^("!OLLAMA_EXE!"^)...
+    "%PYTHON_EXE%" -c "import subprocess, sys; flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0); subprocess.Popen([sys.argv[1], 'serve'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)" "!OLLAMA_EXE!"
     if errorlevel 1 (
         echo [ERROR] Failed to start Ollama background process.
         exit /b 1
@@ -146,6 +151,7 @@ exit /b 1
 
 :ollama_ready
 echo [+] Ollama server is ready.
+"%PYTHON_EXE%" -c "import os, requests; from dotenv import load_dotenv; load_dotenv(); target=os.getenv('MODEL_NAME', os.getenv('OLLAMA_MODEL', 'llama3.2:3b')); r=requests.get('http://127.0.0.1:11434/api/tags', timeout=2.0); models=[m.get('name','') for m in r.json().get('models', []) if m.get('name')]; print('[+] Local models detected:', ', '.join(models) if models else 'None'); (print('[WARNING] No local Ollama models installed. Run: ollama pull ' + target) if not models else (print('[WARNING] Configured model ' + target + ' not found; app will use: ' + models[0]) if not any(target.split(':')[0] in m for m in models) else print('[+] Configured model ready:', target)))"
 goto :eof
 
 :find_ollama

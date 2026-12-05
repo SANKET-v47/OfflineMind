@@ -19,55 +19,81 @@ class ToolApprovalDialog(tk.Toplevel):
         super().__init__(parent)
         self.approved: bool = False
         self.title("Tool Security Approval Required")
-        self.geometry("540x290")
-        self.resizable(False, False)
+        self.geometry("560x360")
+        self.minsize(480, 320)
         self.configure(bg=theme.BG_APP)
         self.transient(parent)
 
-        container = theme.make_glass_card(self, bg=theme.BG_SURFACE, border=theme.ACCENT_PURPLE, padx=18, pady=16)
+        container = theme.make_glass_card(self, bg=theme.BG_SURFACE, border=theme.ACCENT_PURPLE, padx=20, pady=18)
         container.pack(fill="both", expand=True, padx=14, pady=14)
 
         badge_row = tk.Frame(container, bg=theme.BG_SURFACE)
         badge_row.pack(fill="x")
-        tk.Label(
+        theme.make_badge(
             badge_row,
             text="🛡️ TOOL REQUEST",
-            bg=theme.BG_NAV_ACTIVE,
-            fg="#ffffff",
-            font=theme.FONT_BADGE,
-            padx=8,
+            bg=theme.ACCENT_PURPLE,
+            fg="#FFFFFF",
+            padx=9,
             pady=3,
         ).pack(side="left")
         tk.Label(
             badge_row,
             text="Single-use token authorization",
             bg=theme.BG_SURFACE,
-            fg=theme.TEXT_MUTED,
+            fg=theme.TEXT_SECONDARY,
             font=theme.FONT_SMALL,
         ).pack(side="right")
 
         tk.Label(
             container,
-            text="OfflineMind requests permission to execute a protected operation:",
+            text="Protected operation requires your confirmation:",
             bg=theme.BG_SURFACE,
             fg=theme.TEXT_PRIMARY,
             font=theme.FONT_CARD_TITLE,
             anchor="w",
         ).pack(fill="x", pady=(12, 8))
 
-        detail_box = theme.make_glass_card(container, bg=theme.BG_INPUT, border=theme.BORDER_GLASS, padx=12, pady=10)
-        detail_box.pack(fill="both", expand=True)
+        action_summary, target_resource, why_text = self._parse_prompt_details(prompt_text)
+
+        detail_card = theme.make_glass_card(container, bg=theme.BG_SURFACE_ALT, border=theme.BORDER_GLASS, padx=12, pady=10)
+        detail_card.pack(fill="both", expand=True)
+
+        tk.Label(
+            detail_card,
+            text=f"Proposed Action:  {action_summary}",
+            bg=theme.BG_SURFACE_ALT,
+            fg=theme.TEXT_PRIMARY,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            wraplength=480,
+            justify="left",
+        ).pack(fill="x", pady=(0, 4))
+
+        tk.Label(
+            detail_card,
+            text=f"Target Resource:  {target_resource}",
+            bg=theme.BG_SURFACE_ALT,
+            fg=theme.ACCENT_BLUE_LIGHT,
+            font=theme.FONT_MONO,
+            anchor="w",
+            wraplength=480,
+            justify="left",
+        ).pack(fill="x", pady=(0, 6))
 
         msg = tk.Text(
-            detail_box,
+            detail_card,
             wrap="word",
-            height=4,
+            height=3,
             bg=theme.BG_INPUT,
-            fg=theme.ACCENT_BLUE_LIGHT,
-            font=theme.FONT_BODY,
+            fg=theme.TEXT_PRIMARY,
+            font=theme.FONT_SMALL,
             relief="flat",
             bd=0,
-            highlightthickness=0,
+            padx=8,
+            pady=6,
+            highlightthickness=1,
+            highlightbackground=theme.BORDER_GLASS,
         )
         msg.insert("1.0", prompt_text)
         msg.configure(state="disabled")
@@ -75,12 +101,14 @@ class ToolApprovalDialog(tk.Toplevel):
 
         tk.Label(
             container,
-            text="Approving authorizes only this exact operation and path once.",
+            text=f"Why Approval Is Required: {why_text}",
             bg=theme.BG_SURFACE,
-            fg=theme.TEXT_MUTED,
+            fg=theme.TEXT_SECONDARY,
             font=("Segoe UI", 8, "italic"),
             anchor="w",
-        ).pack(fill="x", pady=(8, 10))
+            wraplength=500,
+            justify="left",
+        ).pack(fill="x", pady=(8, 12))
 
         btn_row = tk.Frame(container, bg=theme.BG_SURFACE)
         btn_row.pack(fill="x")
@@ -90,8 +118,8 @@ class ToolApprovalDialog(tk.Toplevel):
             text="✕ Reject",
             command=self._on_reject,
             bg=theme.DANGER,
-            hover_bg="#dc2626",
-            padx=18,
+            hover_bg="#DC2626",
+            padx=20,
             pady=7,
         )
         btn_reject.pack(side="right", padx=(8, 0))
@@ -101,8 +129,8 @@ class ToolApprovalDialog(tk.Toplevel):
             text="✓ Approve",
             command=self._on_approve,
             bg=theme.SUCCESS,
-            hover_bg="#059669",
-            padx=18,
+            hover_bg="#16A34A",
+            padx=20,
             pady=7,
         )
         btn_approve.pack(side="right")
@@ -117,6 +145,29 @@ class ToolApprovalDialog(tk.Toplevel):
             btn_reject.focus_set()
         except Exception:
             pass
+
+    @staticmethod
+    def _parse_prompt_details(prompt_text: str) -> tuple[str, str, str]:
+        lower = prompt_text.lower()
+        if "delete" in lower:
+            action = "Delete Local File"
+            why = "File deletion permanently removes data on disk and cannot be undone automatically."
+        elif "overwrite" in lower or "write" in lower:
+            action = "Modify / Overwrite File"
+            why = "Overwriting replaces existing file contents and requires single-use user consent."
+        elif "launch" in lower or "open" in lower:
+            action = "Open Local Application"
+            why = "Launching external desktop processes requires explicit permission."
+        else:
+            action = "Protected System Action"
+            why = "Approving issues a single-use cryptographic token bound to this exact operation and resource."
+
+        target = "See details below"
+        import re as _re
+        match = _re.search(r"['\"]([^'\"]+)['\"]", prompt_text)
+        if match:
+            target = match.group(1)
+        return action, target, why
 
     def _on_approve(self) -> None:
         self.approved = True

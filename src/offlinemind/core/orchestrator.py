@@ -57,6 +57,7 @@ class AssistantOrchestrator:
         self.ke = knowledge_engine
         self.web_search_enabled = web_search_enabled
         self.confirmation_callback = confirmation_callback
+        self._rate_limit_notice_shown = False
         self.context_mgr = ContextManager()
         exec_cb = (
             (lambda _step, prompt: bool(confirmation_callback(prompt)))
@@ -83,6 +84,7 @@ class AssistantOrchestrator:
     def set_web_search_enabled(self, enabled: bool) -> None:
         """Updates web search permission across orchestrator and background harvester."""
         self.web_search_enabled = bool(enabled)
+        self._rate_limit_notice_shown = False
         if self.harvester is not None and hasattr(self.harvester, "set_enabled"):
             self.harvester.set_enabled(self.web_search_enabled)
 
@@ -176,17 +178,42 @@ class AssistantOrchestrator:
         return any(re.search(pat, q) for pat in personal_patterns)
 
     @staticmethod
+    def _extract_remember_content(query: str) -> Optional[str]:
+        """Extracts explicit fact text from 'Remember that ...' / 'Remember: ...' commands."""
+        stripped = query.strip()
+        match = re.match(r"^remember(?:\s+that\b|\s*:)\s*(.+)$", stripped, flags=re.IGNORECASE)
+        if match:
+            content = match.group(1).strip()
+            return content or None
+
+        generic_match = re.match(r"^remember\s+(.+)$", stripped, flags=re.IGNORECASE)
+        if generic_match:
+            content = generic_match.group(1).strip()
+            # Exclude questions like "remember what I said?"
+            if content and not re.match(r"^(?:what|when|where|who|why|how|if|whether)\b", content, flags=re.IGNORECASE):
+                return content
+        return None
+
+    @staticmethod
     def _should_use_rag(
         query: str,
         attached_doc_path: Optional[str],
         intent: RouteIntent,
         targets: List[RouteTarget],
+        known_doc_names: Optional[List[str]] = None,
     ) -> bool:
         """Determines whether document retrieval should run without polluting general chat or greetings."""
         if attached_doc_path:
             return True
 
         q = query.strip().lower()
+        if known_doc_names and any(name.lower() in q for name in known_doc_names if name):
+            return True
+
+        # Definitional questions ("What is a PDF?") use normal chat rather than document retrieval.
+        if re.match(r"^(?:what is|what's|explain|define|how does|tell me about)\s+(?:a|an)?\s*(?:pdf|docx|rag|document|file)\b", q):
+            return False
+
         explicit_doc_patterns = (
             r"\b(?:attached|uploaded|this|the|my|our)\s+(?:document|documents|doc|docs|file|files|pdf|notes|syllabus|handbook|paper|report)\b",
             r"\bsummari[sz]e\s+(?:the\s+|my\s+|this\s+|attached\s+)?(?:document|doc|file|pdf|notes|attachment)\b",
@@ -198,7 +225,7 @@ class AssistantOrchestrator:
             return True
 
         if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED and any(
-            kw in q for kw in ("syllabus", "handbook", "rag", "pdf", "docx", "attached", "uploaded", "my notes", "my document")
+            kw in q for kw in ("syllabus", "handbook", "attached", "uploaded", "my notes", "my document", "my file", "my pdf", "my docx")
         ):
             return True
 
@@ -218,8 +245,6 @@ class AssistantOrchestrator:
             prev = cleaned
             for pat in lead_patterns:
                 cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip()
-
-        cleaned = re.sub(r"(?:\s+(?:please|for\s+me|now|thanks|thank\s+you))+$", "", cleaned, flags=re.IGNORECASE).strip()
 
         if not cleaned:
             return None
@@ -318,15 +343,39 @@ class AssistantOrchestrator:
             return
 
         # 2. Check for explicit memory commands or automatic worthy facts
-        if clean_q.lower().startswith("remember that ") or clean_q.lower().startswith("remember: "):
-            content = clean_q.split(" ", 2)[-1].strip()
+        remember_content = self._extract_remember_content(clean_q)
+        if remember_content is not None:
             existing_facts = self.memory_mgr.get_all_facts()
-            idx = len(existing_facts) + 1
-            while f"note_{idx}" in existing_facts:
-                idx += 1
-            key = f"note_{idx}"
-            self.memory_mgr.remember_fact(key, content)
-            reply = f"I have committed this to my local long-term memory: \"{content}\""
+            imp, sem_key, sem_val = MemoryManager.classify_statement(remember_content)
+            if imp in {MemoryImportance.USEFUL, MemoryImportance.IMPORTANT, MemoryImportance.LONG_TERM} and sem_key and sem_val:
+                key = sem_key
+                val_to_store = sem_val
+            else:
+                norm_new = " ".join(remember_content.lower().split()).rstrip(".")
+                dup_key = next(
+                    (
+                        k for k, v in existing_facts.items()
+                        if " ".join(str(v).lower().split()).rstrip(".") == norm_new
+                    ),
+                    None,
+                )
+                if dup_key is not None:
+                    key = dup_key
+                else:
+                    idx = len(existing_facts) + 1
+                    while f"note_{idx}" in existing_facts:
+                        idx += 1
+                    key = f"note_{idx}"
+                val_to_store = remember_content
+
+            saved = self.memory_mgr.remember_fact(key, val_to_store)
+            persisted = saved and (key in self.memory_mgr.get_all_facts())
+            if persisted:
+                reply = f"I have committed this to my local long-term memory: \"{val_to_store}\""
+            elif not getattr(self.memory_mgr, "is_enabled", True):
+                reply = "Could not save to memory because local memory is currently disabled."
+            else:
+                reply = "I tried to save that to local long-term memory, but the save operation did not succeed."
             self.memory_mgr.add_turn("assistant", reply)
             yield reply
             return
@@ -342,7 +391,13 @@ class AssistantOrchestrator:
         # 4. Multi-step Planning & Execution Loop
         active_cb = confirmation_callback if confirmation_callback is not None else self.confirmation_callback
         if analysis.planning_required or RouteTarget.PLANNER in targets:
-            plan = TaskPlanner.create_plan_for_goal(clean_q)
+            llm_prov = getattr(self.llm_client, "provider", None) if getattr(self, "llm_client", None) else None
+            plan = TaskPlanner.create_plan_for_goal(clean_q, llm_provider=llm_prov)
+            if not getattr(plan, "is_executable", True):
+                reply = plan.render_markdown()
+                self.memory_mgr.add_turn("assistant", reply)
+                yield reply
+                return
             step_cb = (lambda _step, prompt: bool(active_cb(prompt))) if active_cb is not None else None
             full_plan_text = ""
             for update in self.agent_executor.execute_plan_stream(
@@ -410,12 +465,7 @@ class AssistantOrchestrator:
             yield reply
             return
 
-        if (
-            intent == RouteIntent.TOOL_REQUIRED
-            or RouteTarget.TOOL in targets
-            or "calculator" in analysis.tools_required
-            or any(kw in clean_q_lower for kw in ("compute ", "calculate ", "evaluate "))
-        ):
+        if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets or "calculator" in analysis.tools_required:
             if any(term in clean_q_lower for term in ["system info", "disk space", "specs"]):
                 res = self._execute_tool_with_confirmation("system_info", {}, active_cb)
                 if res.success:
@@ -447,10 +497,17 @@ class AssistantOrchestrator:
 
         # 6. Handle Document RAG (Strictly scoped: only when attached or explicitly requested)
         is_personal_query = self._is_personal_memory_query(clean_q)
-        rag_requested = self._should_use_rag(clean_q, attached_doc_path, intent, targets)
+        stored_docs = self.vector_store.list_documents()
+        known_doc_names = [d.get("name", "") for d in stored_docs if d.get("name")]
+        rag_requested = self._should_use_rag(
+            clean_q,
+            attached_doc_path,
+            intent,
+            targets,
+            known_doc_names=known_doc_names,
+        )
         rag_context = ""
         rag_citations: List[str] = []
-<<<<<<< Updated upstream
         if rag_requested:
             rag_results = []
             attached_doc_id: Optional[str] = None
@@ -461,7 +518,7 @@ class AssistantOrchestrator:
                 attached_doc_name = att_path.name
                 if att_path.is_file():
                     resolved_att = str(att_path.resolve())
-                    for existing_doc in self.vector_store.list_documents():
+                    for existing_doc in stored_docs:
                         if str(existing_doc.get("path", "")).lower() == resolved_att.lower() or existing_doc.get("name") == attached_doc_name:
                             attached_doc_id = existing_doc.get("doc_id")
                             break
@@ -483,7 +540,6 @@ class AssistantOrchestrator:
                     return
             else:
                 asks_for_attached = bool(re.search(r"\battached\s+(?:document|doc|file|pdf|notes)\b", clean_q.lower()))
-                stored_docs = self.vector_store.list_documents()
                 if asks_for_attached:
                     if stored_docs:
                         names = ", ".join(d["name"] for d in stored_docs[:3])
@@ -510,10 +566,20 @@ class AssistantOrchestrator:
                     yield reply
                     return
 
-                rag_results = self.vector_store.search_ranked(resolved_q, top_k=3, min_score=0.22)
-                if not rag_results and any(w in clean_q.lower() for w in ("summarize", "summarise", "overview", "summary")):
-                    latest_doc = stored_docs[0]
-                    rag_results = self.vector_store.get_chunks_for_document(latest_doc["doc_id"], limit=4)
+                named_doc = next(
+                    (d for d in stored_docs if d.get("name") and d["name"].lower() in clean_q.lower()),
+                    None,
+                )
+                if named_doc:
+                    ranked_all = self.vector_store.search_ranked(resolved_q, top_k=4, min_score=0.18)
+                    rag_results = [r for r in ranked_all if r.doc_id == named_doc["doc_id"]]
+                    if not rag_results:
+                        rag_results = self.vector_store.get_chunks_for_document(named_doc["doc_id"], limit=4)
+                else:
+                    rag_results = self.vector_store.search_ranked(resolved_q, top_k=3, min_score=0.22)
+                    if not rag_results and any(w in clean_q.lower() for w in ("summarize", "summarise", "overview", "summary")):
+                        latest_doc = stored_docs[0]
+                        rag_results = self.vector_store.get_chunks_for_document(latest_doc["doc_id"], limit=4)
 
                 if not rag_results:
                     doc_names = ", ".join(d["name"] for d in stored_docs[:4])
@@ -536,20 +602,6 @@ class AssistantOrchestrator:
                     if r.doc_name not in seen_docs:
                         seen_docs.add(r.doc_name)
                         rag_citations.append(r.doc_name)
-=======
-        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or RouteTarget.RAG in targets or attached_doc_path:
-            try:
-                rag_results = self.vector_store.search_ranked(resolved_q, top_k=2)
-                if rag_results:
-                    rag_context = PromptSanitizer.wrap_with_trust_boundary(
-                        LocalVectorStore.format_evidence_provenance(rag_results),
-                        TrustLevel.LOCAL_DOCUMENTS,
-                        "Local Document Context",
-                    )
-                    rag_citations = [f"{r.doc_name} (Relevance: {round(r.score, 2)})" for r in rag_results]
-            except Exception as e:
-                logger.warning("Local RAG retrieval error: %s", e)
->>>>>>> Stashed changes
 
         # 7. Handle Web Search
         web_context = ""
@@ -577,12 +629,12 @@ class AssistantOrchestrator:
                             break
 
                 logger.info("Executing real-time web search for query: %s", search_query)
-                try:
-                    results = self.search_prov.search(search_query, max_results=3)
-                except Exception as e:
-                    logger.warning("Web search failed gracefully: %s", e)
-                    results = []
+                was_rate_limited = bool(getattr(self.search_prov, "is_rate_limited", lambda: False)())
+                if not was_rate_limited:
+                    self._rate_limit_notice_shown = False
+                results = self.search_prov.search(search_query, max_results=3)
                 if results:
+                    self._rate_limit_notice_shown = False
                     web_citations = results
                     raw_snippets = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
                     web_context = PromptSanitizer.wrap_with_trust_boundary(raw_snippets, TrustLevel.WEB_CONTENT, "Real-Time Web Results")
@@ -591,7 +643,15 @@ class AssistantOrchestrator:
                 else:
                     search_notice = getattr(self.search_prov, "last_status_message", None)
                     if search_notice:
-                        yield f"[Web Search Notice]: {search_notice}\n\n"
+                        is_rate_limit = bool(getattr(self.search_prov, "is_rate_limited", lambda: False)()) or (
+                            "202" in search_notice or "rate" in search_notice.lower() or "paused" in search_notice.lower()
+                        )
+                        if is_rate_limit:
+                            if not self._rate_limit_notice_shown:
+                                self._rate_limit_notice_shown = True
+                                yield f"[Web Search Notice]: {search_notice}\n\n"
+                        else:
+                            yield f"[Web Search Notice]: {search_notice}\n\n"
 
         # Proactive web intelligence: skip if already attempted, personal/RAG query, or in cooldown
         if (
@@ -624,49 +684,57 @@ class AssistantOrchestrator:
                 except Exception as e:
                     logger.debug("Proactive web search error: %s", e)
 
-        # 7. Check verified local facts from KnowledgeEngine (skip on personal-identity or RAG-only prompts)
+        # 7. Check verified local facts from KnowledgeEngine only for specific local KB queries
         verified_facts_str = ""
-<<<<<<< Updated upstream
-        if self.ke and not is_personal_query and not rag_context:
+        if self.ke and not is_personal_query and not rag_context and intent != RouteIntent.WEB_REQUIRED:
             fact_results = self.ke.search(clean_q, limit=2)
             if fact_results:
-                facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.7]
+                q_low = clean_q.lower()
+                is_local_kb_ask = bool(
+                    re.search(
+                        r"\b(?:my|our|the|this)\s+(?:college|university|campus|library|department|hostel|wifi|syllabus|handbook|semester)\b",
+                        q_low,
+                    )
+                    or re.search(
+                        r"\b(?:college|university|library|campus|registrar|dean|principal)\s+(?:name|hours|timing|timings|location|policy|fee|fees)\b",
+                        q_low,
+                    )
+                )
+                facts_list = []
+                for r in fact_results:
+                    entity_l = (r.fact.entity or "").strip().lower()
+                    attr_l = (r.fact.attribute or "").strip().lower()
+                    exact_entity_attr = bool(entity_l and attr_l and entity_l in q_low and attr_l in q_low)
+                    if r.score >= 0.85 and (is_local_kb_ask or exact_entity_attr):
+                        facts_list.append(f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}")
                 if facts_list:
                     verified_facts_str = "\n".join(facts_list)
-=======
-        if self.ke:
-            try:
-                fact_results = self.ke.search(clean_q, limit=2)
-                if fact_results:
-                    facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.6]
-                    if facts_list:
-                        verified_facts_str = "\n".join(facts_list)
-            except Exception as e:
-                logger.warning("KnowledgeEngine lookup failed safely: %s", e)
->>>>>>> Stashed changes
 
         # 8. Build Natural, Offline-First Prompt for Local LLM Inference
         system_prompt = (
             "You are OfflineMind, a helpful, private, offline-first local AI assistant.\n"
             "Guidelines:\n"
-            "- Respond naturally and conversationally, answering the user's actual question directly and accurately.\n"
-            "- Stay strictly within the question's scope (for example, if asked about Earth, answer about Earth—not another planet).\n"
-            "- Use simple, clear language and brief concrete examples or bullet points when explaining concepts.\n"
-            "- Keep answers focused and concise; avoid repetitive introductions, raw metadata, or quoting unrelated earlier messages.\n"
-            "- If a question is ambiguous or lacks needed detail, ask one short clarifying question instead of guessing.\n"
-            "- Be honest about limits: admit when you do not know something, never invent sources, current live facts, acronym expansions, personal details, or document claims, and do not claim cloud-scale capabilities.\n"
-            "- When Document Context is provided, clearly distinguish information supported by the document from general background knowledge."
+            "- Respond warmly, naturally, and directly to the user's question without robotic disclaimers (avoid phrases like 'As an AI, I don't have feelings').\n"
+            "- For casual greetings (such as 'Hi, how are you?'), give a brief friendly reply and ask how you can help.\n"
+            "- Use simple, clear language and include a brief everyday example or concise bullet points when explaining concepts.\n"
+            "- Keep answers focused and concise; never invent sources, current live facts, personal details, or uncertain comparisons/statistics.\n"
+            "- Stay strictly within the question's scope (e.g., if asked about Earth, focus on Earth—not stars or space).\n"
+            "- If a question can be interpreted in more than one way (such as natural surface vs. Earth's core vs. human-made lab experiments), give a concise direct answer covering the main meaning(s) and ask one short clarifying question.\n"
+            "- Admit honestly when you do not know something or when no saved personal memory exists, and do not claim cloud-scale capabilities.\n"
+            "- When Document Context is provided, summarize or answer naturally in your own words, clearly separating document-supported points from general background knowledge, and never echo raw system or trust-boundary headers."
         )
 
         user_prompt_sections = []
 
-        recent_turns = self.memory_mgr.get_conversation_context(limit=4)
+        recent_turns = self.memory_mgr.get_conversation_context(limit=6)
         if len(recent_turns) > 1 and not attached_doc_path:
-            history_lines = [
-                f"{t.get('role', 'user').capitalize()}: {t.get('content', '')}"
-                if isinstance(t, dict) else f"{t.role.capitalize()}: {t.content}"
-                for t in recent_turns[:-1]
-            ]
+            history_lines = []
+            for t in recent_turns[:-1]:
+                role = (t.get("role", "user") if isinstance(t, dict) else t.role).capitalize()
+                content = (t.get("content", "") if isinstance(t, dict) else t.content).strip()
+                if len(content) > 240:
+                    content = content[:237].rstrip() + "..."
+                history_lines.append(f"{role}: {content}")
             if history_lines:
                 user_prompt_sections.append("RECENT CONVERSATION (Background only; answer the latest USER MESSAGE):\n" + "\n".join(history_lines))
 
@@ -674,7 +742,8 @@ class AssistantOrchestrator:
             user_prompt_sections.append(f"VERIFIED LOCAL KNOWLEDGE:\n{verified_facts_str}")
         if rag_context:
             user_prompt_sections.append(
-                f"LOCAL DOCUMENT CONTEXT (Primary source for this request; summarize/answer directly from this text and distinguish document facts from general knowledge):\n{rag_context}"
+                "LOCAL DOCUMENT CONTEXT (Answer or summarize clearly from this text; distinguish document facts from general knowledge, and say if the answer is not in the document):\n"
+                f"{rag_context}"
             )
         if web_context:
             user_prompt_sections.append(f"REAL-TIME WEB SEARCH RESULTS:\n{web_context}")
@@ -684,14 +753,14 @@ class AssistantOrchestrator:
             if all_facts:
                 mem_lines = [f"- {k.replace('_', ' ')}: {v}" for k, v in all_facts.items()]
                 user_prompt_sections.append(
-                    "SAVED USER MEMORY (Answer strictly using these saved facts; do not invent extra personal details):\n"
+                    "SAVED USER MEMORY (Answer strictly using these saved facts; if identity/name is not listed, say so and do not invent personal details):\n"
                     + "\n".join(mem_lines)
                 )
             else:
                 user_prompt_sections.append(
                     "SAVED USER MEMORY: None recorded yet.\n"
-                    "INSTRUCTION: Tell the user politely that no personal information has been saved in memory yet, "
-                    "do not guess or invent any name or personal details, and mention they can say 'Remember that ...' to save details."
+                    "INSTRUCTION: State clearly and politely that no personal information has been saved in memory yet, "
+                    "do not guess or invent any name or personal details, and invite them to save details with 'Remember that ...' if they wish."
                 )
         else:
             relevant_mem = self.memory_mgr.get_relevant_memories(clean_q, limit=3)
@@ -721,11 +790,15 @@ class AssistantOrchestrator:
                 yield fallback
                 full_response_text += fallback
         else:
-            # Fallback when no local model daemon is active
-            fallback = (
-                "[Notice]: Local model daemon is currently not running.\n"
-                "Please run `ollama serve` in PowerShell to activate the local neural model."
-            )
+            # Fallback when no local model daemon is active or no models are installed
+            provider_err = getattr(self.model_mgr.active_provider, "last_error", None)
+            if provider_err and "no local models" in provider_err.lower():
+                fallback = f"[Notice]: {provider_err}"
+            else:
+                fallback = (
+                    "[Notice]: Local model daemon is currently not running.\n"
+                    "Please start Ollama (`ollama serve`) or launch OfflineMind using `OfflineMind_Launcher.bat`."
+                )
             yield fallback
             full_response_text = fallback
 
@@ -743,19 +816,16 @@ class AssistantOrchestrator:
             full_response_text += fn
 
         # 11. Run Verification Layer (Checks grounding and flags contradictions)
-        try:
-            verif = ResponseVerifier.verify_response(
-                query=clean_q,
-                response_text=full_response_text,
-                is_online=self.net_mgr.is_online(),
-                web_used=bool(web_context),
-                rag_used=bool(rag_context),
-                tool_used=False,
-            )
-            if not verif.is_reliable():
-                logger.warning("Response verification issue detected: %s", verif.issues)
-        except Exception as e:
-            logger.debug("Response verification skipped after error: %s", e)
+        verif = ResponseVerifier.verify_response(
+            query=clean_q,
+            response_text=full_response_text,
+            is_online=self.net_mgr.is_online(),
+            web_used=bool(web_context),
+            rag_used=bool(rag_context),
+            tool_used=False,
+        )
+        if not verif.is_reliable():
+            logger.warning("Response verification issue detected: %s", verif.issues)
 
         # Record assistant answer in short-term memory
         self.memory_mgr.add_turn("assistant", full_response_text)

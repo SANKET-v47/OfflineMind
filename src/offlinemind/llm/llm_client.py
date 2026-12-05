@@ -88,7 +88,7 @@ class LLMService:
             return Answer(
                 text=(
                     "I do not have verified knowledge about that in my local offline knowledge base.\n\n"
-                    "💡 *To chat with me freely like ChatGPT on any topic offline, start a local neural model (like Ollama: `ollama run phi3:mini` or `llama3.2`).*"
+                    "To enable local conversational AI offline, start Ollama (for example: `ollama run llama3.2:3b`)."
                 ),
                 facts_used=[],
                 provenance="No matching local records found. Start Ollama for open-domain chat.",
@@ -186,7 +186,8 @@ class LLMService:
             "model": self.model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.3 if facts else 0.7, "top_p": 0.9},
+            "keep_alive": "15m",
+            "options": {"temperature": 0.3 if facts else 0.7, "top_p": 0.9, "num_ctx": 2048},
         }
 
         resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=self.timeout)

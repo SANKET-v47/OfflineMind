@@ -18,6 +18,8 @@ data/demo_backups/
 data/memory/
 data/vector_db*
 data/*.jsonl
+data/uploads/
+data/ui_settings.json
 *.log
 
 # Environment variables

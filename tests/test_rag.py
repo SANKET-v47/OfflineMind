@@ -159,3 +159,29 @@ def test_rag_retrieval_persists_across_restarts():
         assert len(hits) == 1
         assert "deterministic vector embeddings" in hits[0]["text"]
         assert hits[0]["score"] > 0.3
+
+
+def test_rag_deduplication_and_invalid_document_handling(tmp_path):
+    doc_path = tmp_path / "guide.txt"
+    doc_path.write_text("First version of OfflineMind guide.", encoding="utf-8")
+
+    store = LocalVectorStore(db_path=tmp_path / "dedup_rag.db")
+    store.add_document(doc_path)
+    doc_path.write_text("Updated version of OfflineMind guide.", encoding="utf-8")
+    store.add_document(doc_path)
+
+    docs = store.list_documents()
+    assert len(docs) == 1
+    hits = store.search("Updated version", top_k=2)
+    assert len(hits) == 1
+    assert "Updated version" in hits[0].text
+
+    bad_bin = tmp_path / "image.png"
+    bad_bin.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+    with pytest.raises(ValueError, match="Unsupported binary"):
+        DocumentLoader.load(bad_bin)
+
+    bad_pdf = tmp_path / "empty.pdf"
+    bad_pdf.write_bytes(b"%PDF-1.4\n%%EOF")
+    with pytest.raises(ValueError, match="Could not extract readable text"):
+        DocumentLoader.load(bad_pdf)

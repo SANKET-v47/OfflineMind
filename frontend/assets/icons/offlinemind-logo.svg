@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="nebulaGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9B5CFF"/>
+      <stop offset="100%" stop-color="#579BFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="#101426" stroke="url(#nebulaGrad)" stroke-width="2.5"/>
+  <path d="M24 20c-4.5 0-8 3.5-8 8 0 1.4.4 2.8 1 4-1.8 1.5-3 3.7-3 6.2 0 4.4 3.6 7.8 8 7.8h6V20h-4z" stroke="url(#nebulaGrad)" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M40 20c4.5 0 8 3.5 8 8 0 1.4-.4 2.8-1 4 1.8 1.5 3 3.7 3 6.2 0 4.4-3.6 7.8-8 7.8h-6V20h4z" stroke="url(#nebulaGrad)" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="23" cy="29" r="2.2" fill="#9B5CFF"/>
+  <circle cx="41" cy="29" r="2.2" fill="#579BFF"/>
+  <circle cx="24" cy="39" r="2" fill="#28DFA0"/>
+  <circle cx="40" cy="39" r="2" fill="#9B5CFF"/>
+</svg>

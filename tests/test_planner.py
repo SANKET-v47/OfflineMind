@@ -168,6 +168,79 @@ def test_agent_executor_no_simulated_success_without_handler(tmp_path):
     assert plan.steps[0].state == StepState.FAILED
 
 
+def test_planner_rejects_empty_and_invalid_goals():
+    for bad_goal in ("", "   ", "?!", "ab"):
+        assert TaskPlanner.validate_goal(bad_goal) is not None
+        with pytest.raises(ValueError):
+            TaskPlanner.create_plan_for_goal(bad_goal)
+
+    empty_plan = TaskPlan(goal="Empty")
+    out = "".join(AgentExecutor().execute_plan_stream(empty_plan))
+    assert "Plan Validation Error" in out
+    assert "Successful" not in out
+
+
+def test_task_planner_learning_cpp_7_day_and_other_categories():
+    from offlinemind.core.planner import PlanCategory
+
+    cpp_goal = "Create a plan to learn C++ programming in 7 days."
+    assert TaskPlanner.classify_goal(cpp_goal) == PlanCategory.LEARNING
+    cpp_plan = TaskPlanner.create_plan_for_goal(cpp_goal)
+
+    assert cpp_plan.category == PlanCategory.LEARNING
+    assert cpp_plan.is_executable is False
+    assert len(cpp_plan.steps) == 7
+    titles = [s.title for s in cpp_plan.steps]
+    assert titles[0].startswith("Day 1:")
+    assert titles[-1].startswith("Day 7:")
+    combined = " ".join(f"{s.title} {s.description}" for s in cpp_plan.steps).lower()
+    assert "c++" in combined
+    assert "stl" in combined
+    assert "define architecture" not in combined
+
+    # Learning plans must NOT execute via AgentExecutor or mark study days completed
+    exec_out = "".join(AgentExecutor().execute_plan_stream(cpp_plan))
+    assert "not executable" in exec_out.lower() or "advisory" in exec_out.lower()
+    assert all(s.state == StepState.PENDING for s in cpp_plan.steps)
+
+    # 5-day Python study plan
+    py_goal = "Create a 5-day study plan for Python"
+    assert TaskPlanner.classify_goal(py_goal) == PlanCategory.LEARNING
+    py_plan = TaskPlanner.create_plan_for_goal(py_goal)
+    assert py_plan.is_executable is False
+    assert len(py_plan.steps) == 5
+    assert all("python" in f"{s.title} {s.description}".lower() for s in py_plan.steps)
+
+    # Software development goal remains executable
+    dev_goal = "Build a Python script to organize notes"
+    assert TaskPlanner.classify_goal(dev_goal) == PlanCategory.SOFTWARE_DEV
+    dev_plan = TaskPlanner.create_plan_for_goal(dev_goal)
+    assert dev_plan.is_executable is True
+    assert any(s.title == "Define Architecture" for s in dev_plan.steps)
+
+    # Research goal classification
+    res_goal = "Research and compare local RAG chunking strategies"
+    assert TaskPlanner.classify_goal(res_goal) == PlanCategory.RESEARCH
+    res_plan = TaskPlanner.create_plan_for_goal(res_goal)
+    assert res_plan.category == PlanCategory.RESEARCH
+    assert len(res_plan.steps) >= 4
+
+
+def test_agent_executor_sets_rejected_step_state_on_denial(tmp_path):
+    target = tmp_path / "keep_me.txt"
+    target.write_text("safe", encoding="utf-8")
+    tm = ToolManager(audit_log_path=tmp_path / "audit_rej.jsonl")
+    plan = TaskPlan(goal="Attempt file deletion")
+    plan.add_step("Delete step", "Try deleting", action_type="tool", tool_name="delete_file", tool_args={"path": str(target)})
+    plan.add_step("Followup", "Blocked step", action_type="generic")
+
+    out = "".join(AgentExecutor(tool_manager=tm).execute_plan_stream(plan, confirmation_callback=lambda _s, _p: False))
+    assert "rejected by user" in out.lower()
+    assert plan.steps[0].state == StepState.REJECTED
+    assert plan.steps[1].state == StepState.BLOCKED
+    assert target.exists()
+
+
 def test_agent_executor_forces_strict_tokens_and_step_timeout(tmp_path):
     import time
 

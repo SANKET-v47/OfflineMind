@@ -1,0 +1,30 @@
+:root {
+  --bg-primary: #080B18;
+  --bg-secondary: #101426;
+  --bg-panel: rgba(255, 255, 255, 0.045);
+  --bg-panel-hover: rgba(255, 255, 255, 0.075);
+  --bg-input: rgba(12, 16, 34, 0.78);
+  --accent-primary: #9B5CFF;
+  --accent-secondary: #579BFF;
+  --text-primary: #F4F3FF;
+  --text-secondary: #A6A8BC;
+  --text-muted: #767A96;
+  --success: #28DFA0;
+  --warning: #F5B841;
+  --danger: #FF5577;
+  --border-glass: rgba(255, 255, 255, 0.12);
+  --border-glow: rgba(155, 92, 255, 0.48);
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --shadow-glow: 0 0 28px rgba(155, 92, 255, 0.16);
+  --blur-glass: blur(14px);
+  --transition-fast: 160ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  --font-sans: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", monospace;
+}

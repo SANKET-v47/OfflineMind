@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:;"
+  />
+  <title>OfflineMind — Personal Offline AI Assistant</title>
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/global.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/sidebar.css" />
+  <link rel="stylesheet" href="css/components.css" />
+  <link rel="stylesheet" href="css/chat.css" />
+  <link rel="stylesheet" href="css/memory.css" />
+  <link rel="stylesheet" href="css/documents.css" />
+  <link rel="stylesheet" href="css/tools.css" />
+  <link rel="stylesheet" href="css/planner.css" />
+  <link rel="stylesheet" href="css/settings.css" />
+  <link rel="stylesheet" href="css/responsive.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand-lockup">
+        <img class="brand-logo" src="assets/icons/offlinemind-logo.svg" alt="OfflineMind logo" />
+        <div class="brand-text">
+          <h2>OfflineMind</h2>
+          <span>Private Offline AI Agent</span>
+        </div>
+      </div>
+
+      <button id="btn-sidebar-new-chat" class="btn btn-primary sidebar-new-chat" type="button">
+        <span>＋</span> New Chat
+      </button>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="chat" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat</span>
+        </button>
+        <button class="nav-item" data-view="memory" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 0-7 7c0 2.5 1.3 4.8 3.3 6L9 22h6l.7-7A7 7 0 0 0 12 2z"/></svg>
+          <span>Memory</span>
+        </button>
+        <button class="nav-item" data-view="documents" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>Documents (RAG)</span>
+        </button>
+        <button class="nav-item" data-view="tools" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+          <span>Tools</span>
+        </button>
+        <button class="nav-item" data-view="planner" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>Planner</span>
+        </button>
+        <button class="nav-item" data-view="status" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>System Status</span>
+        </button>
+
+        <div class="nav-divider"></div>
+
+        <button class="nav-item" data-view="settings" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="nav-item" data-view="about" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>About</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebar-mode-pill" class="mode-pill">
+          <span class="mode-dot"></span>
+          <span id="sidebar-mode-text">Checking Mode...</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <h1 id="topbar-title">Chat</h1>
+          <p id="topbar-subtitle">Conversational AI, RAG &amp; Local Intelligence</p>
+        </div>
+
+        <div class="topbar-status-strip">
+          <span id="badge-docs" class="pill">📄 0 Docs</span>
+          <span id="badge-model" class="pill purple">⚡ llama3.2:3b</span>
+          <span id="badge-ollama" class="pill warn">● Ollama: Checking</span>
+          <button id="btn-header-web" class="pill pill-btn ok" type="button" title="Toggle Web Search">● Web: ON</button>
+          <button id="btn-header-offline" class="pill pill-btn" type="button" title="Toggle Force Offline">🔒 Force Offline</button>
+        </div>
+      </header>
+
+      <main class="view-container">
+        <!-- View 1: Chat -->
+        <section id="view-chat" class="view-panel active">
+          <div class="glass-card glow chat-hero">
+            <div class="chat-hero-top">
+              <div>
+                <h2 id="welcome-title">Welcome to OfflineMind</h2>
+                <p>Your private AI assistant. Ask questions, explore documents, remember important information, and organize tasks.</p>
+              </div>
+              <div class="toolbar-row">
+                <button id="btn-chat-copy-last" class="btn" type="button">📋 Copy Last</button>
+              </div>
+            </div>
+            <div id="chat-shortcuts" class="shortcut-grid">
+              <button class="shortcut-card" data-shortcut="ask" type="button">
+                <span class="shortcut-icon">🧠</span>
+                <span class="shortcut-title">Ask Anything</span>
+                <span class="shortcut-desc">Chat with local AI</span>
+              </button>
+              <button class="shortcut-card" data-shortcut="remember" type="button">
+                <span class="shortcut-icon">📚</span>
+                <span class="shortcut-title">Remember</span>
+                <span class="shortcut-desc">Save personal memories</span>
+              </button>
+              <button class="shortcut-card" data-shortcut="docs" type="button">
+                <span class="shortcut-icon">📄</span>
+                <span class="shortcut-title">Use Documents</span>
+                <span class="shortcut-desc">Attach &amp; query files</span>
+              </button>
+              <button class="shortcut-card" data-shortcut="plan" type="button">
+                <span class="shortcut-icon">⚡</span>
+                <span class="shortcut-title">Plan &amp; Do</span>
+                <span class="shortcut-desc">Multi-step planner</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="glass-card chat-stream-card">
+            <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+          </div>
+
+          <div class="glass-card glow chat-composer">
+            <div id="chat-attachment-row" class="attachment-chip-row">
+              <span id="chat-attachment-label" class="pill warn"></span>
+              <button id="btn-clear-attachment" class="btn" type="button">✕ Remove</button>
+            </div>
+            <div class="composer-row">
+              <button id="btn-chat-attach" class="btn" type="button" title="Attach document">📎 Attach</button>
+              <input id="chat-input" class="input-field composer-input" type="text" placeholder="Ask OfflineMind anything..." />
+              <button id="btn-chat-stop" class="btn btn-danger" type="button" disabled>⏹ Stop</button>
+              <button id="btn-chat-send" class="btn btn-primary" type="button">Send ➤</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Memory -->
+        <section id="view-memory" class="view-panel">
+          <div class="glass-card toolbar-row">
+            <input id="memory-search" class="input-field" style="flex: 1; min-width: 180px;" type="text" placeholder="Search saved memories..." />
+            <button id="btn-mem-add" class="btn btn-primary" type="button">＋ Add Memory</button>
+            <button id="btn-mem-refresh" class="btn" type="button">🔄 Refresh</button>
+          </div>
+          <div id="memory-feedback" style="font-size: 12.5px; color: var(--text-secondary);"></div>
+          <div id="memory-cards-list" class="cards-scroll"></div>
+          <div class="glass-card sessions-strip">
+            <div class="toolbar-row">
+              <button id="btn-mem-export" class="btn" type="button">📤 Export JSON</button>
+              <button id="btn-mem-import" class="btn" type="button">📥 Import JSON</button>
+              <button id="btn-mem-save-session" class="btn btn-blue" type="button">💾 Save Chat Session</button>
+            </div>
+            <div class="toolbar-row">
+              <span id="memory-sessions-count" class="pill">Saved Sessions: 0</span>
+              <button id="btn-mem-clear" class="btn btn-danger" type="button">🧹 Clear All Memory</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Documents (RAG) -->
+        <section id="view-documents" class="view-panel">
+          <div id="doc-dropzone" class="dropzone" tabindex="0">
+            <div class="dropzone-icon">☁️</div>
+            <strong>Drag &amp; drop files here or click Upload Document</strong>
+            <span class="dropzone-sub">Supports: .PDF, .TXT, .MD, .DOCX, .PY, .JSON, .CSV — verified backend indexing</span>
+            <button id="btn-doc-upload" class="btn btn-primary" type="button">➕ Upload Document...</button>
+          </div>
+          <div class="toolbar-row" style="justify-content: space-between;">
+            <strong id="doc-count-label">Indexed Documents (0)</strong>
+            <span id="doc-status-label" style="font-size: 12.5px; color: var(--text-secondary);"></span>
+          </div>
+          <div id="doc-progress-wrap" class="progress-track" style="display: none;">
+            <div class="progress-fill"></div>
+          </div>
+          <div id="doc-cards-list" class="cards-scroll"></div>
+          <div class="glass-card" style="display: flex; flex-direction: column; gap: 8px;">
+            <div class="toolbar-row">
+              <input id="rag-search-input" class="input-field" style="flex: 1;" type="text" placeholder="Search indexed document chunks..." />
+              <button id="btn-rag-search" class="btn btn-blue" type="button">🔍 Search Chunks</button>
+              <button id="btn-doc-refresh" class="btn" type="button">🔄 Refresh Index</button>
+            </div>
+            <div id="rag-chunks-results" class="rag-chunks-box"></div>
+          </div>
+        </section>
+
+        <!-- View 4: Tools -->
+        <section id="view-tools" class="view-panel">
+          <div class="tools-grid">
+            <div class="glass-card">
+              <div class="toolbar-row" style="justify-content: space-between; margin-bottom: 8px;">
+                <strong>Registered Sandboxed Tools</strong>
+                <span class="pill ok">strict_tokens=True</span>
+              </div>
+              <div id="tools-catalog-list" class="tool-catalog-scroll"></div>
+            </div>
+
+            <div class="glass-card glow">
+              <div class="toolbar-row" style="justify-content: space-between; margin-bottom: 6px;">
+                <strong>🛡️ Tool Request</strong>
+                <span id="tool-req-badge" class="pill">Safe Tool</span>
+              </div>
+              <p id="tool-selected-desc" style="margin: 0 0 8px; font-size: 12.5px; color: var(--text-secondary);"></p>
+              <div class="tool-request-preview">
+                <div id="tool-proposed-action"><strong>Proposed Action:</strong> —</div>
+                <div id="tool-target-resource" class="target-line">Target Resource: (enter argument below)</div>
+              </div>
+              <label id="tool-arg-hint" for="tool-arg-input" style="font-size: 12px; color: var(--text-secondary);">Argument:</label>
+              <div class="toolbar-row" style="margin: 4px 0 8px;">
+                <input id="tool-arg-input" class="input-field" style="flex: 1;" type="text" placeholder="Expression / path / app name..." />
+                <button id="btn-tool-browse" class="btn" type="button">Browse...</button>
+              </div>
+              <label for="tool-content-input" style="font-size: 12px; color: var(--text-secondary);">Content (write_file only):</label>
+              <input id="tool-content-input" class="input-field" style="margin: 4px 0 10px;" type="text" placeholder="File text content..." />
+              <div class="toolbar-row" style="justify-content: space-between;">
+                <button id="btn-tool-run" class="btn btn-primary" type="button">▶ Execute / Request</button>
+                <div class="toolbar-row">
+                  <button id="btn-tool-approve" class="btn btn-success" type="button" disabled>✓ Approve</button>
+                  <button id="btn-tool-reject" class="btn btn-danger" type="button" disabled>✕ Reject</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="glass-card" style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px;">
+            <div class="toolbar-row" style="justify-content: space-between;">
+              <strong>Execution Result &amp; Security Audit Log</strong>
+              <button id="btn-tool-audit-refresh" class="btn" type="button">🔄 Refresh Audit</button>
+            </div>
+            <div id="tool-audit-console" class="audit-console"></div>
+          </div>
+        </section>
+
+        <!-- View 5: Planner -->
+        <section id="view-planner" class="view-panel">
+          <div class="glass-card">
+            <div class="toolbar-row" style="justify-content: space-between; margin-bottom: 8px;">
+              <strong>Task Goal or Study Topic</strong>
+              <span id="planner-mode-badge" class="pill">Ready to Plan</span>
+            </div>
+            <div class="toolbar-row">
+              <input id="planner-goal-input" class="input-field" style="flex: 1;" type="text" value="Build a Python script to organize notes" />
+              <button id="btn-plan-generate" class="btn btn-blue" type="button">⚡ Generate Plan</button>
+              <button id="btn-plan-execute" class="btn btn-primary" type="button">▶ Execute Plan</button>
+            </div>
+          </div>
+          <div id="planner-steps-list" class="planner-steps-scroll"></div>
+          <div class="glass-card">
+            <div id="planner-log-console" class="plan-log-console">Planner ready.</div>
+          </div>
+        </section>
+
+        <!-- View 6: System Status -->
+        <section id="view-status" class="view-panel">
+          <div class="glass-card toolbar-row">
+            <button id="btn-status-refresh" class="btn btn-blue" type="button">🔄 Refresh Telemetry</button>
+            <button id="btn-status-sync" class="btn btn-primary" type="button">🔄 Sync Sources</button>
+            <button id="btn-status-history" class="btn" type="button">📜 Fact History</button>
+            <button id="btn-status-conflicts" class="btn" type="button">⚖️ Conflict Queue</button>
+          </div>
+          <div id="status-cards-grid" class="status-grid"></div>
+          <div class="glass-card" style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
+            <strong style="margin-bottom: 6px;">Detailed Backend Telemetry</strong>
+            <div id="status-raw-console" class="audit-console"></div>
+          </div>
+        </section>
+
+        <!-- View 7: Settings -->
+        <section id="view-settings" class="view-panel">
+          <div class="glass-card settings-tabs">
+            <button class="settings-tab-btn active" data-tab="general" type="button">General</button>
+            <button class="settings-tab-btn" data-tab="model" type="button">Model</button>
+            <button class="settings-tab-btn" data-tab="web" type="button">Web</button>
+            <button class="settings-tab-btn" data-tab="memory" type="button">Memory</button>
+          </div>
+
+          <div class="cards-scroll">
+            <div id="settings-tab-general" class="settings-tab-panel active">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4>Enable Web Intelligence</h4>
+                  <p>Allow DuckDuckGo lookups when external current info is requested online.</p>
+                </div>
+                <label class="switch"><input id="toggle-web" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4>Force Simulated Offline Mode</h4>
+                  <p>Immediately blocks all outbound web searches and trusted feed sync.</p>
+                </div>
+                <label class="switch"><input id="toggle-offline" type="checkbox" /><span class="slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4>Enable Local Memory Persistence</h4>
+                  <p>Controls whether OfflineMind saves facts, preferences, and conversation context.</p>
+                </div>
+                <label class="switch"><input id="toggle-memory" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="glass-card toolbar-row" style="justify-content: space-between;">
+                <span>SQLite Database Snapshot</span>
+                <button id="btn-settings-backup" class="btn btn-success" type="button">💾 Create DB Backup</button>
+              </div>
+            </div>
+
+            <div id="settings-tab-model" class="settings-tab-panel">
+              <div class="glass-card" style="display: flex; flex-direction: column; gap: 10px;">
+                <div>
+                  <h4 style="margin: 0;">Local Ollama Model Selection</h4>
+                  <p style="margin: 2px 0 0; font-size: 12px; color: var(--text-secondary);">Switch between models installed locally on http://127.0.0.1:11434.</p>
+                </div>
+                <div class="toolbar-row">
+                  <select id="settings-model-select" class="select-field" style="min-width: 240px;"></select>
+                  <button id="btn-model-apply" class="btn btn-primary" type="button">Apply Model</button>
+                  <button id="btn-model-refresh" class="btn" type="button">🔄 Refresh Models</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="settings-tab-web" class="settings-tab-panel">
+              <div class="glass-card" style="display: flex; flex-direction: column; gap: 10px;">
+                <p style="margin: 0; font-size: 13px; color: var(--text-secondary);">Synchronize trusted local/mock feeds and inspect quarantined conflicts.</p>
+                <div class="toolbar-row">
+                  <button id="btn-web-sync" class="btn btn-primary" type="button">🔄 Sync Trusted Feeds</button>
+                  <button id="btn-web-conflicts" class="btn" type="button">⚖️ Open Conflict Queue</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="settings-tab-memory" class="settings-tab-panel">
+              <div class="glass-card" style="display: flex; flex-direction: column; gap: 10px;">
+                <h4 style="margin: 0;">Knowledge Base &amp; Backups</h4>
+                <div class="toolbar-row">
+                  <button id="btn-kb-add-fact" class="btn btn-blue" type="button">➕ Add Verified Fact</button>
+                  <button id="btn-kb-export-mem" class="btn" type="button">📤 Export Memory JSON</button>
+                  <button id="btn-kb-backup" class="btn btn-success" type="button">💾 Create DB Backup</button>
+                </div>
+                <div id="settings-backups-list" style="font-size: 12px; color: var(--text-secondary);"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 8: About -->
+        <section id="view-about" class="view-panel">
+          <div id="about-content" class="about-scroll"></div>
+        </section>
+      </main>
+
+      <footer class="bottom-bar">
+        <span id="footer-activity">OfflineMind Nebula Workspace ready</span>
+        <span id="footer-stats">Local-First Privacy • strict_tokens=True</span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Shared Modal Backdrop -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-dialog" class="modal-dialog"></div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="js/api.js"></script>
+  <script src="js/components.js"></script>
+  <script src="js/navigation.js"></script>
+  <script src="js/chat.js"></script>
+  <script src="js/memory.js"></script>
+  <script src="js/documents.js"></script>
+  <script src="js/tools.js"></script>
+  <script src="js/planner.js"></script>
+  <script src="js/status.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/about.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

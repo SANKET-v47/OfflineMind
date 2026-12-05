@@ -76,10 +76,39 @@ class ModelManager:
 
     def switch_model(self, model_name: str) -> bool:
         """Dynamically switches active model."""
-        self.default_model_name = model_name
-        self.active_provider.model_name = model_name
-        logger.info("Switched active model to '%s'", model_name)
+        clean_name = (model_name or "").strip()
+        if not clean_name:
+            return False
+        self.default_model_name = clean_name
+        self.active_provider.model_name = clean_name
+        if hasattr(self.active_provider, "_last_avail_check"):
+            self.active_provider._last_avail_check = 0.0
+        logger.info("Switched active model to '%s'", clean_name)
         return True
+
+    def validate_and_switch_model(self, model_name: str) -> tuple[bool, str]:
+        """Validates Ollama connectivity and model installation before switching."""
+        clean_name = (model_name or "").strip()
+        if not clean_name:
+            return False, "Model name cannot be empty."
+
+        provider = self.active_provider
+        if hasattr(provider, "_last_avail_check"):
+            provider._last_avail_check = 0.0
+
+        if not provider.is_available():
+            err = getattr(provider, "last_error", None) or "Local Ollama service is not running on http://127.0.0.1:11434."
+            return False, err
+
+        installed = provider.list_models()
+        if installed and clean_name not in installed:
+            return (
+                False,
+                f"Model '{clean_name}' is not installed in Ollama. Available models: {', '.join(installed)}",
+            )
+
+        self.switch_model(clean_name)
+        return True, f"Active local model switched to '{clean_name}'."
 
     @property
     def active_model(self) -> str:
@@ -102,6 +131,6 @@ class ModelManager:
             "installed_models": models,
             "setup_guide": (
                 "" if available and models else
-                "Local model runtime not active. Run 'ollama run llama3.2:1b' to start your local AI."
+                "Local model runtime not active. Run 'ollama run llama3.2:3b' to start your local AI."
             ),
         }

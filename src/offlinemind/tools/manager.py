@@ -280,6 +280,22 @@ class ToolManager:
             )
             return ToolResult(success=False, output=None, error=f"Unknown tool: '{tool_name}'")
 
+        # Validate required arguments before path checks, approval tokens, or tool execution
+        if tool_name in ("read_file", "write_file", "delete_file"):
+            raw_path = arguments.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                return ToolResult(success=False, output=None, error=f"Missing required 'path' argument for '{tool_name}'.")
+            if tool_name == "write_file" and (not isinstance(arguments.get("content"), str)):
+                return ToolResult(success=False, output=None, error="Missing required string 'content' argument for 'write_file'.")
+        elif tool_name == "calculator":
+            expr = arguments.get("expression")
+            if not isinstance(expr, str) or not expr.strip():
+                return ToolResult(success=False, output=None, error="Missing required 'expression' argument for 'calculator'.")
+        elif tool_name == "app_launcher":
+            app_name = arguments.get("app_name")
+            if not isinstance(app_name, str) or not app_name.strip():
+                return ToolResult(success=False, output=None, error="Missing required 'app_name' argument for 'app_launcher'.")
+
         # Path & symlink validation prior to token issuance or execution
         resolved_path: Optional[Path] = None
         target_str: Optional[str] = None
@@ -302,6 +318,16 @@ class ToolManager:
                     require_durable=True,
                 )
                 return ToolResult(success=False, output=None, error=block_reason or "Blocked unsafe file path.")
+
+            if tool_name in ("read_file", "write_file", "delete_file") and resolved_path.exists() and resolved_path.is_dir():
+                if approval_token:
+                    with self._lock:
+                        self._pending_approvals.pop(approval_token, None)
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=f"Path is a directory, not a file: {resolved_path}",
+                )
 
         is_destructive = bool(tool.is_dangerous or tool_name in ("delete_file", "write_file"))
         confirmed_exec = False

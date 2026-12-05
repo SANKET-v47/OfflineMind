@@ -1,0 +1,59 @@
+.planner-steps-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.plan-step-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-glass);
+  background: var(--bg-panel);
+}
+
+.plan-step-card.state-completed { border-color: rgba(40, 223, 160, 0.45); }
+.plan-step-card.state-running { border-color: rgba(87, 155, 255, 0.55); }
+.plan-step-card.state-failed { border-color: rgba(255, 85, 119, 0.55); }
+.plan-step-card.state-rejected { border-color: rgba(245, 184, 65, 0.55); }
+
+.plan-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-step-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-step-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-step-desc {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.plan-log-console {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-glass);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+}

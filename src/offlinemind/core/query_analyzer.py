@@ -86,6 +86,7 @@ class QueryAnalyzer:
     # Multi-step planning triggers
     PLANNING_PATTERNS = [
         r"\b(build|create (?:a |an )?(?:[a-zA-Z0-9_\-\+]+\s+)?(?:application|program|script|app)|develop|step by step plan|pipeline|workflow)\b",
+        r"\b(?:create|make|generate|build)\s+(?:a\s+)?(?:[a-zA-Z0-9_\-\+]+\s+)?plan\b",
         r"\b(read.*analyze.*and save|download.*process.*and store)\b",
     ]
 

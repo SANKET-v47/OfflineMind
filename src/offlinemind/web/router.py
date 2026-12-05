@@ -127,7 +127,10 @@ class QueryRouter:
             targets.add(RouteTarget.TOOL)
 
         # 5. Check Planner / Multi-step Agent cues
-        if re.search(r"\b(create.*application|develop.*system|step by step plan|pipeline|build.*and test)\b", clean_q):
+        if (
+            re.search(r"\b(create.*application|develop.*system|step by step plan|pipeline|build.*and test)\b", clean_q)
+            or re.search(r"\b(?:create|make|generate|build)\s+(?:a\s+)?(?:[a-zA-Z0-9_\-\+]+\s+)?plan\b", clean_q)
+        ):
             targets.add(RouteTarget.PLANNER)
             targets.add(RouteTarget.MULTI_STEP_AGENT)
 

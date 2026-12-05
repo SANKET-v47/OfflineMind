@@ -122,6 +122,15 @@ class LocalVectorStore:
         embeddings = self.embedder.embed_batch(chunk_texts)
 
         with self._get_conn() as conn:
+            # Replace any prior index entry for the exact same file path to prevent duplicates
+            existing_rows = conn.execute(
+                "SELECT doc_id FROM rag_documents WHERE LOWER(path) = LOWER(?);",
+                (loaded["file_path"],),
+            ).fetchall()
+            for row in existing_rows:
+                conn.execute("DELETE FROM rag_chunks WHERE doc_id = ?;", (row["doc_id"],))
+                conn.execute("DELETE FROM rag_documents WHERE doc_id = ?;", (row["doc_id"],))
+
             conn.execute(
                 """INSERT INTO rag_documents (doc_id, name, path, extension, char_count, chunk_count)
                    VALUES (?, ?, ?, ?, ?, ?);""",

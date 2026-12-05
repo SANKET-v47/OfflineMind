@@ -77,3 +77,26 @@ def test_model_manager_status_and_switch():
     # Test dynamic model switch
     mm.switch_model("phi3:mini")
     assert mm.active_provider.model_name == "phi3:mini"
+
+
+def test_model_manager_validate_and_switch():
+    mm = ModelManager(default_model="llama3.2:3b")
+    mock_prov = MagicMock()
+    mock_prov.is_available.return_value = True
+    mock_prov.list_models.return_value = ["llama3.2:3b", "llama3.2:1b"]
+    mock_prov.model_name = "llama3.2:3b"
+    mm._active_provider = mock_prov
+
+    ok_missing, msg_missing = mm.validate_and_switch_model("nonexistent:7b")
+    assert ok_missing is False
+    assert "not installed" in msg_missing.lower()
+
+    ok_valid, msg_valid = mm.validate_and_switch_model("llama3.2:1b")
+    assert ok_valid is True
+    assert mock_prov.model_name == "llama3.2:1b"
+
+    mock_prov.is_available.return_value = False
+    mock_prov.last_error = "Ollama server is not reachable."
+    ok_down, msg_down = mm.validate_and_switch_model("llama3.2:3b")
+    assert ok_down is False
+    assert "not reachable" in msg_down.lower()

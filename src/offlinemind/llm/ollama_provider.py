@@ -19,7 +19,7 @@ class OllamaProvider(LLMProvider):
 
     def __init__(
         self,
-        model_name: str = "llama3.2:1b",
+        model_name: str = "llama3.2:3b",
         base_url: str = "http://localhost:11434",
         timeout: float = 60.0,
     ):
@@ -28,6 +28,8 @@ class OllamaProvider(LLMProvider):
         self._last_avail_check: float = 0.0
         self._last_avail_result: bool = False
         self._avail_cache_ttl: float = 3.0
+        self.last_error: Optional[str] = None
+        self.last_warning: Optional[str] = None
 
     @property
     def provider_name(self) -> str:
@@ -53,6 +55,7 @@ class OllamaProvider(LLMProvider):
         if not self._is_server_reachable():
             self._last_avail_check = now
             self._last_avail_result = False
+            self.last_error = f"Ollama server is not reachable at {self.base_url}."
             return False
         try:
             resp = requests.get(f"{self.base_url}/api/tags", timeout=1.5)
@@ -63,12 +66,24 @@ class OllamaProvider(LLMProvider):
                     # Auto-fallback to available model if configured model is absent
                     model_base = self.model_name.split(":")[0]
                     if not any(model_base in m for m in models):
-                        self.model_name = models[0]
+                        fallback_model = models[0]
+                        self.last_warning = (
+                            f"Configured model '{self.model_name}' not found; using '{fallback_model}'."
+                        )
+                        logger.warning(self.last_warning)
+                        self.model_name = fallback_model
+                    else:
+                        self.last_warning = None
+                    self.last_error = None
                     self._last_avail_check = now
                     self._last_avail_result = True
                     return True
+                self.last_error = "Ollama is running, but no local models are installed. Run 'ollama pull llama3.2:3b'."
+            else:
+                self.last_error = f"Ollama /api/tags returned HTTP {resp.status_code}."
         except Exception as e:
             logger.debug("Ollama is_available probe failed: %s", e)
+            self.last_error = f"Ollama availability probe failed: {e}"
 
         self._last_avail_check = now
         self._last_avail_result = False
@@ -108,6 +123,10 @@ class OllamaProvider(LLMProvider):
         resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=self.timeout)
         if resp.status_code == 200:
             return resp.json().get("response", "").strip()
+        if resp.status_code == 404:
+            raise RuntimeError(
+                f"Model '{self.model_name}' is not installed in Ollama. Run 'ollama pull {self.model_name}'."
+            )
         raise RuntimeError(f"Ollama generation failed (HTTP {resp.status_code}): {resp.text}")
 
     def stream_generate(
@@ -136,6 +155,10 @@ class OllamaProvider(LLMProvider):
             stream=True,
             timeout=self.timeout,
         )
+        if resp.status_code == 404:
+            raise RuntimeError(
+                f"Model '{self.model_name}' is not installed in Ollama. Run 'ollama pull {self.model_name}'."
+            )
         if resp.status_code != 200:
             raise RuntimeError(f"Ollama stream failed (HTTP {resp.status_code}): {resp.text}")
 

@@ -51,7 +51,12 @@ class MemoryManager:
         if self.profile_file.exists():
             try:
                 with open(self.profile_file, "r", encoding="utf-8") as f:
-                    self.long_term_facts: Dict[str, Any] = json.load(f)
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    self.long_term_facts: Dict[str, Any] = loaded
+                else:
+                    logger.warning("Unexpected non-dict memory storage in %s; resetting to empty.", self.profile_file)
+                    self.long_term_facts = {}
             except Exception as e:
                 logger.warning("Failed to load user profile memory: %s", e)
                 self.long_term_facts = {}
@@ -81,12 +86,21 @@ class MemoryManager:
         self.short_term.clear()
 
     # 2. Long-Term Memory (User-approved facts)
-    def remember_fact(self, key: str, value: Any) -> None:
+    def remember_fact(self, key: str, value: Any) -> bool:
+        """Saves a long-term fact to disk and returns True only if persistence succeeded."""
         if not self.is_enabled:
-            return
-        self.long_term_facts[key.strip()] = value
-        self._save_long_term()
-        logger.info("Saved long-term fact: %s = %s", key, value)
+            return False
+        clean_key = key.strip()
+        if not clean_key:
+            return False
+        self.long_term_facts[clean_key] = value
+        try:
+            self._save_long_term()
+        except Exception as e:
+            logger.warning("Failed to save long-term fact '%s': %s", clean_key, e)
+            return False
+        logger.info("Saved long-term fact: %s = %s", clean_key, value)
+        return True
 
     def forget_fact(self, key: str) -> bool:
         if key in self.long_term_facts:
@@ -109,6 +123,13 @@ class MemoryManager:
         """
         clean = text.strip()
         lower = clean.lower()
+
+        # Never auto-ingest questions as user facts/preferences
+        if clean.endswith("?") or re.match(
+            r"^(?:what|why|how|when|where|who|which|do|does|did|can|could|should|would|is|are|will)\b",
+            lower,
+        ):
+            return MemoryImportance.TEMPORARY, None, None
 
         # Ephemeral / temporary queries
         if re.search(r"\b(calculate|what is \d+|time is it|weather today|hello|hi|hey|bye)\b", lower):
@@ -230,7 +251,7 @@ class MemoryManager:
     def import_memory(self, import_path: Path | str) -> None:
         with open(import_path, "r", encoding="utf-8") as f:
             dump = json.load(f)
-        if "long_term_facts" in dump:
+        if isinstance(dump, dict) and isinstance(dump.get("long_term_facts"), dict):
             self.long_term_facts.update(dump["long_term_facts"])
             self._save_long_term()
 

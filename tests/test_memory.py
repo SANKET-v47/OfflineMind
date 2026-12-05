@@ -80,3 +80,24 @@ def test_memory_classification_and_relevance():
         assert len(relevant) >= 1
         assert any("Python" in r for r in relevant)
         assert not any("Honda" in r for r in relevant)
+
+
+def test_memory_ignores_questions_and_handles_corrupted_json(tmp_path):
+    from offlinemind.memory.memory_manager import MemoryImportance
+
+    for q in ("Why do I use Python?", "Do I prefer dark mode?", "Can I use a linked list?"):
+        imp, key, val = MemoryManager.classify_statement(q)
+        assert imp == MemoryImportance.TEMPORARY
+        assert key is None and val is None
+
+    # Corrupted JSON and non-dict JSON must load safely as empty dict
+    mem_dir = tmp_path / "corrupt_mem"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    profile = mem_dir / "user_profile.json"
+    profile.write_text("{broken json", encoding="utf-8")
+    mm_bad = MemoryManager(memory_dir=mem_dir)
+    assert mm_bad.get_all_facts() == {}
+
+    profile.write_text('["not", "a", "dict"]', encoding="utf-8")
+    mm_list = MemoryManager(memory_dir=mem_dir)
+    assert mm_list.get_all_facts() == {}

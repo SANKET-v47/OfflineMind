@@ -11,6 +11,12 @@ logger = logging.getLogger(__name__)
 class DocumentLoader:
     """Extracts raw text and metadata from local files."""
 
+    UNSUPPORTED_BINARY_EXTENSIONS = frozenset({
+        ".exe", ".dll", ".so", ".dylib", ".bin", ".zip", ".tar", ".gz", ".7z", ".rar",
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".mp3", ".mp4", ".wav", ".avi",
+        ".pyc", ".pyd", ".class", ".o", ".obj",
+    })
+
     @classmethod
     def load(cls, file_path: Path | str) -> Dict[str, Any]:
         path = Path(file_path).resolve()
@@ -18,6 +24,8 @@ class DocumentLoader:
             raise FileNotFoundError(f"File not found: {path}")
 
         ext = path.suffix.lower()
+        if ext in cls.UNSUPPORTED_BINARY_EXTENSIONS:
+            raise ValueError(f"Unsupported binary file format: {ext}")
         if ext in (".txt", ".md", ".py", ".json", ".csv", ".yaml", ".yml", ".html", ".rst", ".sql"):
             text = cls._load_text(path)
         elif ext == ".pdf":
@@ -30,6 +38,9 @@ class DocumentLoader:
                 text = cls._load_text(path)
             except Exception:
                 raise ValueError(f"Unsupported file format: {ext}")
+
+        if not text or not text.strip():
+            raise ValueError(f"No readable text content found in '{path.name}'.")
 
         return {
             "file_path": str(path),
@@ -51,7 +62,9 @@ class DocumentLoader:
             import pypdf
             reader = pypdf.PdfReader(str(path))
             pages = [page.extract_text() or "" for page in reader.pages]
-            return "\n\n".join(pages)
+            extracted = "\n\n".join(pages).strip()
+            if extracted:
+                return extracted
         except ImportError:
             pass
 
@@ -59,7 +72,9 @@ class DocumentLoader:
             import PyPDF2
             reader = PyPDF2.PdfReader(str(path))
             pages = [page.extract_text() or "" for page in reader.pages]
-            return "\n\n".join(pages)
+            extracted = "\n\n".join(pages).strip()
+            if extracted:
+                return extracted
         except ImportError:
             pass
 
@@ -70,14 +85,16 @@ class DocumentLoader:
         text_blocks = re.findall(rb"\(([\w\s.,!?-]{4,})\)", content)
         if text_blocks:
             return "\n".join(b.decode("latin-1", errors="ignore") for b in text_blocks)
-        return f"[PDF document: {path.name} (Install pypdf for high-fidelity extraction)]"
+        raise ValueError(f"Could not extract readable text from PDF '{path.name}'. Install 'pypdf' or use a text-based PDF.")
 
     @staticmethod
     def _load_docx(path: Path) -> str:
         try:
             import docx
             doc = docx.Document(str(path))
-            return "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+            extracted = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+            if extracted.strip():
+                return extracted
         except ImportError:
             pass
 
@@ -89,8 +106,9 @@ class DocumentLoader:
                 xml_content = z.read("word/document.xml")
             root = ET.fromstring(xml_content)
             # Find all text elements
-            texts = [node.text for node in root.iter() if node.text]
-            return " ".join(texts)
+            texts = [node.text for node in root.iter() if node.text and node.text.strip()]
+            if texts:
+                return " ".join(texts)
         except Exception as e:
             logger.warning("DOCX extraction fallback failed: %s", e)
-            return f"[DOCX document: {path.name}]"
+        raise ValueError(f"Could not extract readable text from DOCX '{path.name}'. Install 'python-docx' or verify the document.")

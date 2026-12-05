@@ -259,3 +259,50 @@ def test_concurrent_single_use_approval_atomic():
         failures = [r for r in results if not r.success]
         assert len(successes) == 1
         assert len(failures) == 1
+
+
+def test_tool_manager_validates_arguments_before_approval_and_execution():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tm = ToolManager(audit_log_path=Path(tmpdir) / "audit.jsonl")
+
+        # Empty paths must fail immediately without issuing confirmation tokens
+        for tool_name in ("read_file", "write_file", "delete_file"):
+            args = {"path": "", "content": "x"} if tool_name == "write_file" else {"path": ""}
+            res = tm.execute(tool_name, args)
+            assert res.success is False
+            assert res.requires_confirmation is False
+            assert res.error
+
+        # Directory path must be rejected before issuing confirmation tokens
+        dir_target = Path(tmpdir) / "subdir"
+        dir_target.mkdir()
+        for tool_name in ("read_file", "write_file", "delete_file"):
+            args = {"path": str(dir_target), "content": "x"} if tool_name == "write_file" else {"path": str(dir_target)}
+            res = tm.execute(tool_name, args)
+            assert res.success is False
+            assert res.requires_confirmation is False
+            assert "directory" in res.error.lower()
+
+        # write_file missing content must be rejected cleanly
+        res_no_content = tm.execute("write_file", {"path": str(Path(tmpdir) / "a.txt")})
+        assert res_no_content.success is False
+        assert res_no_content.requires_confirmation is False
+        assert "content" in res_no_content.error.lower()
+
+        # calculator empty expression
+        res_calc = tm.execute("calculator", {"expression": "   "})
+        assert res_calc.success is False
+        assert res_calc.requires_confirmation is False
+        assert res_calc.error
+
+        # app_launcher empty app_name and nonexistent app
+        res_app_empty = tm.execute("app_launcher", {"app_name": ""})
+        assert res_app_empty.success is False
+        assert res_app_empty.requires_confirmation is False
+        assert res_app_empty.error
+
+        res_app_missing = tm.execute("app_launcher", {"app_name": "nonexistent_app_xyz_123"})
+        assert res_app_missing.success is False
+        assert res_app_missing.requires_confirmation is False
+        assert "whitelist" in res_app_missing.error.lower()
+

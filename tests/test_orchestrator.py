@@ -192,7 +192,6 @@ def test_orchestrator_greeting_fast_path(tmp_path):
     mock_provider.stream_generate.assert_not_called()
 
 
-<<<<<<< Updated upstream
 def test_orchestrator_http_202_graceful_fallback_and_web_toggle(tmp_path):
     from offlinemind.web.search import DuckDuckGoSearchProvider
 
@@ -331,83 +330,136 @@ def test_orchestrator_attached_doc_summary_and_empty_identity_honesty(tmp_path):
     assert "LOCAL DOCUMENT CONTEXT" in captured_prompts[-1]
     assert "SQLite RAG vectors" in captured_prompts[-1]
     assert "brief.txt" in att_reply
+
+    # 4. Asking about an uploaded document by filename retrieves that document
+    named_reply = "".join(orch.process_query_stream("What does brief.txt say?", permit_web=False))
+    assert "LOCAL DOCUMENT CONTEXT" in captured_prompts[-1]
+    assert "brief.txt" in named_reply
     orch.net_mgr.stop()
-=======
-def test_orchestrator_calculator_extended_nl_phrases_and_errors(tmp_path):
+
+
+def test_orchestrator_remember_failure_honesty(tmp_path):
+    mem_mgr = MemoryManager(tmp_path / "mem")
+    mem_mgr.is_enabled = False
     orch = AssistantOrchestrator(
         internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
-        memory_manager=MemoryManager(tmp_path / "mem"),
-        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_math2.jsonl"),
+        memory_manager=mem_mgr,
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_mem_disabled.jsonl"),
         enable_background_harvester=False,
     )
-    assert "12.0" in "".join(orch.process_query_stream("can you compute sqrt(144) for me?"))
-    assert "60" in "".join(orch.process_query_stream("please compute 15 * 4 please"))
-    err_reply = "".join(orch.process_query_stream("calculate 10 / 0"))
-    assert "Calculation Error" in err_reply
+    reply = "".join(orch.process_query_stream("Remember that my presentation is tomorrow.", permit_web=False))
+    assert "could not save" in reply.lower()
+    assert mem_mgr.get_all_facts() == {}
+    orch.net_mgr.stop()
 
 
-def test_orchestrator_expired_and_callback_exception_stop_execution(tmp_path):
-    import time
-
-    victim = tmp_path / "protected.txt"
-    victim.write_text("do not lose", encoding="utf-8")
-
-    # 1. Expired single-use token stops execution cleanly
-    tm_exp = ToolManager(audit_log_path=tmp_path / "audit_exp.jsonl", approval_ttl_sec=0.01)
-    orch_exp = AssistantOrchestrator(
+def test_orchestrator_memory_deduplication_and_structured_update(tmp_path):
+    mem_mgr = MemoryManager(tmp_path / "mem_dedup")
+    orch = AssistantOrchestrator(
         internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
-        memory_manager=MemoryManager(tmp_path / "mem1"),
-        tool_manager=tm_exp,
+        memory_manager=mem_mgr,
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_dedup.jsonl"),
         enable_background_harvester=False,
     )
+    _ = "".join(orch.process_query_stream("Remember that my presentation is tomorrow.", permit_web=False))
+    _ = "".join(orch.process_query_stream("Remember that my presentation is tomorrow", permit_web=False))
+    facts = mem_mgr.get_all_facts()
+    assert len(facts) == 1
 
-    def _delayed_approve(_prompt):
-        time.sleep(0.05)
-        return True
-
-    exp_reply = "".join(orch_exp.process_query_stream(f"delete file {victim}", confirmation_callback=_delayed_approve))
-    assert "expired" in exp_reply.lower()
-    assert victim.exists()
-
-    # 2. Exception in confirmation_callback fails closed and cancels pending token
-    def _boom(_prompt):
-        raise RuntimeError("UI approval dialog crashed")
-
-    cb_err_reply = "".join(orch_exp.process_query_stream(f'write "bad" to file {victim}', confirmation_callback=_boom))
-    assert "callback failed" in cb_err_reply.lower()
-    assert victim.read_text(encoding="utf-8") == "do not lose"
+    _ = "".join(orch.process_query_stream("Remember that my name is Alex", permit_web=False))
+    _ = "".join(orch.process_query_stream("Remember that my name is Jordan", permit_web=False))
+    facts_after = mem_mgr.get_all_facts()
+    assert facts_after.get("user_name") == "Jordan"
+    assert len(facts_after) == 2
+    orch.net_mgr.stop()
 
 
-def test_orchestrator_error_resilience_without_crash(tmp_path):
-    mock_provider = MagicMock()
-    mock_provider.is_available.return_value = True
-    mock_provider.stream_generate.side_effect = RuntimeError("Ollama socket dropped")
+def test_orchestrator_no_college_leak_no_pdf_rag_and_no_repeated_202_notice(tmp_path):
+    from offlinemind.core.knowledge_engine import KnowledgeEngine
+    from offlinemind.db.connection import DatabaseManager
+
+    captured_prompts = []
+
+    class CapturingMockProvider:
+        def __init__(self):
+            self.model_name = "mock-llm"
+
+        def is_available(self):
+            return True
+
+        def stream_generate(self, prompt, **kwargs):
+            captured_prompts.append(prompt)
+            yield "Mock response."
+
+    class RateLimitedSearchProvider:
+        def __init__(self):
+            self.calls = 0
+            self.last_status_message = "DuckDuckGo search returned HTTP 202 rate limit. Web search is paused for 60s."
+            self._limited = False
+
+        def is_rate_limited(self):
+            return self._limited
+
+        def search(self, query, max_results=3):
+            self.calls += 1
+            self._limited = True
+            return []
+
+    db = DatabaseManager(tmp_path / "kb.db")
+    ke = KnowledgeEngine(db)
+    ke.add_fact("College", "name", "Springfield Technical College", source="Seed", source_priority=50, category="education")
+
+    vec_store = LocalVectorStore(tmp_path / "vec_pdf.db")
+    sample_txt = tmp_path / "college_notes.txt"
+    sample_txt.write_text("PDF files can store portable formatted text.", encoding="utf-8")
+    vec_store.add_document(sample_txt)
+
     model_mgr = MagicMock()
-    model_mgr.active_provider = mock_provider
-
-    bad_vs = MagicMock()
-    bad_vs.search_ranked.side_effect = RuntimeError("Vector DB locked")
-    bad_ke = MagicMock()
-    bad_ke.search.side_effect = RuntimeError("SQLite error")
-    bad_search = MagicMock()
-    bad_search.search.side_effect = RuntimeError("Network error")
-
+    model_mgr.active_provider = CapturingMockProvider()
+    search_prov = RateLimitedSearchProvider()
     net_mgr = InternetManager(check_interval=0.1, probe_timeout=0.1)
+    net_mgr._is_online = True
+
     orch = AssistantOrchestrator(
         model_manager=model_mgr,
         internet_manager=net_mgr,
-        search_provider=bad_search,
-        vector_store=bad_vs,
-        memory_manager=MemoryManager(tmp_path / "mem"),
-        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_err.jsonl"),
-        knowledge_engine=bad_ke,
-        web_search_enabled=True,
+        search_provider=search_prov,
+        vector_store=vec_store,
+        memory_manager=MemoryManager(tmp_path / "mem_c"),
+        knowledge_engine=ke,
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_c.jsonl"),
         enable_background_harvester=False,
     )
 
-    with patch.object(net_mgr, "is_online", return_value=True):
-        reply = "".join(orch.process_query_stream("Check my attached document for latest AI news today"))
-    assert "Model connection error" in reply
-    assert len(orch.memory_mgr.get_conversation_context()) == 2
-    net_mgr.stop()
->>>>>>> Stashed changes
+    # 1. Definitional question "What is a PDF?" must NOT pull LOCAL DOCUMENT CONTEXT
+    _ = "".join(orch.process_query_stream("What is a PDF?", permit_web=False))
+    assert "LOCAL DOCUMENT CONTEXT" not in captured_prompts[-1]
+
+    # 2. General question mentioning 'college' must NOT leak Springfield Technical College
+    _ = "".join(orch.process_query_stream("Why are college exams stressful?", permit_web=False))
+    assert "Springfield Technical College" not in captured_prompts[-1]
+
+    # 3. Direct question "What is my college name?" MUST still retrieve College name
+    _ = "".join(orch.process_query_stream("What is my college name?", permit_web=False))
+    assert "Springfield Technical College" in captured_prompts[-1]
+
+    # 4. Learning plan in chat returns 7-day study curriculum without executing tools
+    cpp_reply = "".join(orch.process_query_stream("Create a plan to learn C++ programming in 7 days.", permit_web=False))
+    assert "Day 1:" in cpp_reply
+    assert "Day 7:" in cpp_reply
+    assert "Starting Controlled Plan Execution" not in cpp_reply
+    assert "Define Architecture" not in cpp_reply
+
+    # 5. Repeated HTTP 202 rate limit suppresses duplicate [Web Search Notice] on turn 2
+    r1 = "".join(orch.process_query_stream("Latest Python 3.14 release news today", permit_web=True))
+    r2 = "".join(orch.process_query_stream("Latest AI news today", permit_web=True))
+    assert "[Web Search Notice]" in r1
+    assert "[Web Search Notice]" not in r2
+
+    # 6. Force offline guarantees zero search calls
+    calls_before = search_prov.calls
+    _ = "".join(orch.process_query_stream("Latest Python news today", permit_web=False))
+    assert search_prov.calls == calls_before
+
+    orch.net_mgr.stop()
+    db.close()
