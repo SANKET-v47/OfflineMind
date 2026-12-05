@@ -197,47 +197,14 @@ Complete, professional documentation is provided inside the [`docs/`](file:///c:
 
 ```
 OfflineMind/
-├── src/
-│   └── offlinemind/
-│       ├── __init__.py
-│       ├── config.py                 # Configuration and environment variables
-│       ├── core/
-│       │   ├── __init__.py
-│       │   ├── models.py             # Domain models (Fact, History, Review, SyncResult)
-│       │   ├── conflict_resolver.py  # Priority matrix and conflict arbitration
-│       │   ├── knowledge_engine.py   # Multi-stage FTS5 BM25 search & CRUD
-│       │   └── connectivity.py       # Non-blocking RLock network monitor daemon
-│       ├── db/
-│       │   ├── __init__.py
-│       │   ├── schema.py             # SQLite DDL and FTS5 triggers
-│       │   ├── connection.py         # WAL mode & savepoint transaction manager
-│       │   └── backup.py             # Point-in-time online snapshot & restore
-│       ├── llm/
-│       │   ├── __init__.py
-│       │   └── llm_client.py         # Ollama client + RuleBasedExtractiveQA fallback
-│       ├── sync/
-│       │   ├── __init__.py
-│       │   ├── validator.py          # Schema validation, sanitization & HTTPS policy
-│       │   └── sync_engine.py        # Pre-sync snapshots & atomic sync execution
-│       └── ui/
-│           ├── __init__.py
-│           ├── cli.py                # Command-line interface & interactive REPL
-│           └── gui_app.py            # Native Tkinter desktop GUI
-├── tests/
-│   ├── test_db.py                    # Database transactions, FTS5 & backups
-│   ├── test_conflict.py              # Conflict resolution matrix tests
-│   ├── test_knowledge_engine.py      # Knowledge engine & search tests
-│   ├── test_llm.py                   # Ollama reachability & fallback QA tests
-│   ├── test_connectivity.py          # Connectivity daemon & simulated offline tests
-│   ├── test_sync.py                  # Sync engine, rollback & validation tests
-│   ├── test_college_rename_scenario.py # 4-step end-to-end integration scenario
-│   ├── test_security_and_validation.py # SQL injection, sanitization & edge cases
-│   └── test_cli.py                   # CLI subcommands integration tests
+├── .vscode/
+│   └── settings.json
+├── assets/
+│   └── offlinemind-banner.png
 ├── data/
-│   ├── seed_knowledge.json           # Default seed facts
-│   └── mock_server.py                # Standalone mock trusted university server
+│   ├── mock_server.py                # Standalone mock trusted university server
+│   └── seed_knowledge.json           # Default seed facts
 ├── docs/
-│   ├── ASSUMPTIONS.md
 │   ├── 01_PROJECT_PLAN.md
 │   ├── 02_REQUIREMENTS.md
 │   ├── 03_SYSTEM_DESIGN.md
@@ -245,22 +212,166 @@ OfflineMind/
 │   ├── 05_TESTING.md
 │   ├── 06_USER_MANUAL.md
 │   ├── 07_FINAL_REPORT.md
-│   └── 08_PRESENTATION.pptx          # 18-slide Widescreen Presentation
+│   ├── 08_PRESENTATION.pptx          # 18-slide Widescreen Presentation
+│   ├── ARCHITECTURE_COMPLETE.md
+│   ├── ASSUMPTIONS.md
+│   ├── DEMO_CHECKLIST.md
+│   └── USER_GUIDE.md
+├── frontend/                         # Nebula PyWebView HTML/CSS/JS UI
+│   ├── index.html
+│   ├── assets/
+│   │   └── icons/
+│   │       └── offlinemind-logo.svg
+│   ├── css/
+│   │   ├── chat.css
+│   │   ├── components.css
+│   │   ├── documents.css
+│   │   ├── global.css
+│   │   ├── layout.css
+│   │   ├── memory.css
+│   │   ├── planner.css
+│   │   ├── responsive.css
+│   │   ├── settings.css
+│   │   ├── sidebar.css
+│   │   ├── tokens.css
+│   │   └── tools.css
+│   └── js/
+│       ├── about.js
+│       ├── api.js
+│       ├── app.js
+│       ├── chat.js
+│       ├── components.js
+│       ├── documents.js
+│       ├── memory.js
+│       ├── navigation.js
+│       ├── planner.js
+│       ├── settings.js
+│       ├── status.js
+│       └── tools.js
+├── scratch/
+│   └── build_final_banner.ps1
 ├── scripts/
 │   └── build_presentation.py         # Python generator for 08_PRESENTATION.pptx
-├── demo_scenario.py                  # Automated 4-step scenario demonstration
-├── run_gui.py                        # Native Tkinter Desktop GUI Launcher
-├── run_cli.py                        # Terminal CLI Launcher
-├── run_mock_server.py                # Mock Server Launcher
-├── requirements.txt
-├── pyproject.toml
-├── pytest.ini
+├── src/
+│   └── offlinemind/
+│       ├── __init__.py
+│       ├── config.py                 # Configuration and environment variables
+│       ├── core/
+│       │   ├── __init__.py
+│       │   ├── agent_loop.py         # Agent execution loop
+│       │   ├── conflict_resolver.py  # Priority matrix and conflict arbitration
+│       │   ├── connectivity.py       # Non-blocking RLock network monitor daemon
+│       │   ├── context_manager.py    # Conversation context management
+│       │   ├── knowledge_engine.py   # Multi-stage FTS5 BM25 search & CRUD
+│       │   ├── models.py             # Domain models (Fact, History, Review, SyncResult)
+│       │   ├── orchestrator.py       # Assistant orchestrator
+│       │   ├── planner.py            # Task planning engine
+│       │   ├── query_analyzer.py     # Query intent & routing analysis
+│       │   └── verifier.py           # Response verification
+│       ├── db/
+│       │   ├── __init__.py
+│       │   ├── backup.py             # Point-in-time online snapshot & restore
+│       │   ├── connection.py         # WAL mode & savepoint transaction manager
+│       │   └── schema.py             # SQLite DDL and FTS5 triggers
+│       ├── llm/
+│       │   ├── __init__.py
+│       │   ├── base.py               # LLM provider base interface
+│       │   ├── llm_client.py         # Ollama client + RuleBasedExtractiveQA fallback
+│       │   ├── model_manager.py      # Model discovery and switching
+│       │   └── ollama_provider.py    # Ollama provider integration
+│       ├── memory/
+│       │   └── memory_manager.py     # Persistent long-term memory manager
+│       ├── rag/
+│       │   ├── chunker.py            # Document text chunker
+│       │   ├── document_loader.py    # PDF, TXT, MD, DOCX loader
+│       │   ├── embeddings.py         # Embedding generation
+│       │   └── vector_store.py       # Local vector store & retrieval
+│       ├── security/
+│       │   └── guardrails.py         # Tool & security guardrails
+│       ├── sync/
+│       │   ├── __init__.py
+│       │   ├── sync_engine.py        # Pre-sync snapshots & atomic sync execution
+│       │   └── validator.py          # Schema validation, sanitization & HTTPS policy
+│       ├── tools/
+│       │   ├── base.py               # Tool base abstraction
+│       │   ├── calculator.py         # Safe math evaluation tool
+│       │   ├── file_tools.py         # Workspace file tools
+│       │   ├── manager.py            # Tool registry & approval manager
+│       │   └── system_tools.py       # System information tools
+│       ├── ui/
+│       │   ├── __init__.py
+│       │   ├── cli.py                # Command-line interface & interactive REPL
+│       │   ├── dialogs.py            # Tkinter dialogs
+│       │   ├── gui_app.py            # Fallback Tkinter desktop GUI
+│       │   ├── theme.py              # Tkinter dark theme styling
+│       │   ├── webview_api.py        # PyWebView JS-Python bridge API
+│       │   └── webview_app.py        # Nebula PyWebView desktop GUI
+│       ├── updates/
+│       │   ├── background_harvester.py
+│       │   └── update_manager.py
+│       └── web/
+│           ├── internet_manager.py   # Online/offline web access manager
+│           ├── normalizer.py         # Web content normalizer
+│           ├── router.py             # Query web/local router
+│           └── search.py             # Web search integration
+├── tests/
+│   ├── test_cli.py                   # CLI subcommands integration tests
+│   ├── test_college_rename_scenario.py # 4-step end-to-end integration scenario
+│   ├── test_conflict.py              # Conflict resolution matrix tests
+│   ├── test_connectivity.py          # Connectivity daemon & simulated offline tests
+│   ├── test_context_manager.py
+│   ├── test_db.py                    # Database transactions, FTS5 & backups
+│   ├── test_guardrails.py
+│   ├── test_gui.py
+│   ├── test_harvester.py
+│   ├── test_internet.py
+│   ├── test_knowledge_engine.py      # Knowledge engine & search tests
+│   ├── test_llm.py                   # Ollama reachability & fallback QA tests
+│   ├── test_llm_provider.py
+│   ├── test_memory.py
+│   ├── test_normalizer.py
+│   ├── test_orchestrator.py
+│   ├── test_planner.py
+│   ├── test_query_analyzer.py
+│   ├── test_rag.py
+│   ├── test_router.py
+│   ├── test_security.py
+│   ├── test_security_and_validation.py # SQL injection, sanitization & edge cases
+│   ├── test_sync.py                  # Sync engine, rollback & validation tests
+│   ├── test_tools.py
+│   ├── test_updates.py
+│   ├── test_verifier.py
+│   ├── test_web_search.py
+│   └── test_webview_api.py
 ├── .env.example
-└── README.md
+├── .gitignore
+├── LICENSE
+├── OfflineMind_CLI_Launcher.bat
+├── OfflineMind_GUI_Launcher.bat
+├── OfflineMind_Launcher.bat
+├── README.md
+├── TASK_LIST.md
+├── demo_scenario.py                  # Automated 4-step scenario demonstration
+├── pyproject.toml
+├── pyrightconfig.json
+├── pytest.ini
+├── requirements.txt
+├── run_cli.py                        # Terminal CLI Launcher
+├── run_gui.py                        # Desktop GUI Launcher
+├── run_mock_server.py                # Mock Server Launcher
+├── start_offlinemind.bat
+└── start_offlinemind_cli.bat
 ```
 
 ---
 
+## 🔒 Security & Privacy
+
+- **100% Local Storage**: All SQLite data files reside locally in `data/`.
+- **Zero Telemetry**: No third-party analytics, metrics collection, or tracking pings.
+- **HTTPS Enforcement**: Remote feeds require HTTPS transport (loopback HTTP allowed solely for local mock testing).
+- **Injection Proof**: Full parameterization across all SQL queries; zero string concatenation.
+- **Input Sanitization**: Rejects control characters, null bytes, and out-of-range payloads.
 ## 🔒 Security & Privacy
 
 - **100% Local Storage**: All SQLite data files reside locally in `data/`.
