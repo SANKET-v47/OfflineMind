@@ -61,8 +61,12 @@ class AgentExecutor:
             success = False
             observation = None
             error_msg = None
+            step_start = time.monotonic()
 
             while current_step.retries_left > 0 and not success:
+                if (time.monotonic() - step_start) > self.step_timeout_sec:
+                    error_msg = f"Step timed out after {self.step_timeout_sec:.1f}s."
+                    break
                 try:
                     if current_step.tool_name:
                         # First attempt without prior approval (enforces strict_tokens=True)

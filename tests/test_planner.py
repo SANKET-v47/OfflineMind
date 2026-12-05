@@ -166,3 +166,45 @@ def test_agent_executor_no_simulated_success_without_handler(tmp_path):
     out = "".join(executor.execute_plan_stream(plan))
     assert "Completed action" not in out
     assert plan.steps[0].state == StepState.FAILED
+
+
+def test_agent_executor_forces_strict_tokens_and_step_timeout(tmp_path):
+    import time
+
+    permissive_tm = ToolManager(audit_log_path=tmp_path / "audit_timeout.jsonl", strict_tokens=False)
+    executor = AgentExecutor(tool_manager=permissive_tm, max_retries_per_step=5, step_timeout_sec=0.02)
+    assert executor.tool_mgr.strict_tokens is True
+
+    plan = TaskPlan(goal="Timeout guard test")
+    plan.add_step("Slow step", "Simulates slow failing step", action_type="analysis")
+    plan.add_step("Next step", "Must stay blocked", action_type="generic")
+
+    def _slow_fail(_step):
+        time.sleep(0.03)
+        raise RuntimeError("transient error")
+
+    out = "".join(executor.execute_plan_stream(plan, custom_action_handler=_slow_fail))
+    assert "timed out" in out.lower() or "failed permanently" in out.lower()
+    assert plan.steps[0].state == StepState.FAILED
+    assert plan.steps[1].state == StepState.BLOCKED
+
+
+def test_agent_executor_uses_init_confirmation_callback(tmp_path):
+    target = tmp_path / "init_cb_delete.txt"
+    target.write_text("sensitive", encoding="utf-8")
+
+    tm = ToolManager(audit_log_path=tmp_path / "audit_init_cb.jsonl")
+    seen = []
+
+    def _init_reject(_step, prompt):
+        seen.append(prompt)
+        return False
+
+    executor = AgentExecutor(tool_manager=tm, confirmation_callback=_init_reject)
+    plan = TaskPlan(goal="Init callback enforcement")
+    plan.add_step("Delete", "Delete file", action_type="tool", tool_name="delete_file", tool_args={"path": str(target)})
+
+    out = "".join(executor.execute_plan_stream(plan))
+    assert len(seen) == 1
+    assert "rejected by user" in out.lower()
+    assert target.exists()

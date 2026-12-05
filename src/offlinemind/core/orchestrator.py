@@ -58,7 +58,12 @@ class AssistantOrchestrator:
         self.web_search_enabled = web_search_enabled
         self.confirmation_callback = confirmation_callback
         self.context_mgr = ContextManager()
-        self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr)
+        exec_cb = (
+            (lambda _step, prompt: bool(confirmation_callback(prompt)))
+            if confirmation_callback is not None
+            else None
+        )
+        self.agent_executor = AgentExecutor(tool_manager=self.tool_mgr, confirmation_callback=exec_cb)
 
         # Background Continuous Self-Updating Harvester (opt-in via config/flag)
         self.harvester = None
@@ -213,6 +218,8 @@ class AssistantOrchestrator:
             prev = cleaned
             for pat in lead_patterns:
                 cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip()
+
+        cleaned = re.sub(r"(?:\s+(?:please|for\s+me|now|thanks|thank\s+you))+$", "", cleaned, flags=re.IGNORECASE).strip()
 
         if not cleaned:
             return None
@@ -403,7 +410,12 @@ class AssistantOrchestrator:
             yield reply
             return
 
-        if intent == RouteIntent.TOOL_REQUIRED or RouteTarget.TOOL in targets or "calculator" in analysis.tools_required:
+        if (
+            intent == RouteIntent.TOOL_REQUIRED
+            or RouteTarget.TOOL in targets
+            or "calculator" in analysis.tools_required
+            or any(kw in clean_q_lower for kw in ("compute ", "calculate ", "evaluate "))
+        ):
             if any(term in clean_q_lower for term in ["system info", "disk space", "specs"]):
                 res = self._execute_tool_with_confirmation("system_info", {}, active_cb)
                 if res.success:
@@ -438,6 +450,7 @@ class AssistantOrchestrator:
         rag_requested = self._should_use_rag(clean_q, attached_doc_path, intent, targets)
         rag_context = ""
         rag_citations: List[str] = []
+<<<<<<< Updated upstream
         if rag_requested:
             rag_results = []
             attached_doc_id: Optional[str] = None
@@ -523,6 +536,20 @@ class AssistantOrchestrator:
                     if r.doc_name not in seen_docs:
                         seen_docs.add(r.doc_name)
                         rag_citations.append(r.doc_name)
+=======
+        if intent == RouteIntent.LOCAL_DOCUMENT_REQUIRED or RouteTarget.RAG in targets or attached_doc_path:
+            try:
+                rag_results = self.vector_store.search_ranked(resolved_q, top_k=2)
+                if rag_results:
+                    rag_context = PromptSanitizer.wrap_with_trust_boundary(
+                        LocalVectorStore.format_evidence_provenance(rag_results),
+                        TrustLevel.LOCAL_DOCUMENTS,
+                        "Local Document Context",
+                    )
+                    rag_citations = [f"{r.doc_name} (Relevance: {round(r.score, 2)})" for r in rag_results]
+            except Exception as e:
+                logger.warning("Local RAG retrieval error: %s", e)
+>>>>>>> Stashed changes
 
         # 7. Handle Web Search
         web_context = ""
@@ -550,7 +577,11 @@ class AssistantOrchestrator:
                             break
 
                 logger.info("Executing real-time web search for query: %s", search_query)
-                results = self.search_prov.search(search_query, max_results=3)
+                try:
+                    results = self.search_prov.search(search_query, max_results=3)
+                except Exception as e:
+                    logger.warning("Web search failed gracefully: %s", e)
+                    results = []
                 if results:
                     web_citations = results
                     raw_snippets = "\n\n".join([f"Source [{i+1}] ({r.title} - {r.url}):\n{r.snippet}" for i, r in enumerate(results)])
@@ -595,12 +626,24 @@ class AssistantOrchestrator:
 
         # 7. Check verified local facts from KnowledgeEngine (skip on personal-identity or RAG-only prompts)
         verified_facts_str = ""
+<<<<<<< Updated upstream
         if self.ke and not is_personal_query and not rag_context:
             fact_results = self.ke.search(clean_q, limit=2)
             if fact_results:
                 facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.7]
                 if facts_list:
                     verified_facts_str = "\n".join(facts_list)
+=======
+        if self.ke:
+            try:
+                fact_results = self.ke.search(clean_q, limit=2)
+                if fact_results:
+                    facts_list = [f"- {r.fact.entity} {r.fact.attribute}: {r.fact.value}" for r in fact_results if r.score >= 0.6]
+                    if facts_list:
+                        verified_facts_str = "\n".join(facts_list)
+            except Exception as e:
+                logger.warning("KnowledgeEngine lookup failed safely: %s", e)
+>>>>>>> Stashed changes
 
         # 8. Build Natural, Offline-First Prompt for Local LLM Inference
         system_prompt = (
@@ -700,16 +743,19 @@ class AssistantOrchestrator:
             full_response_text += fn
 
         # 11. Run Verification Layer (Checks grounding and flags contradictions)
-        verif = ResponseVerifier.verify_response(
-            query=clean_q,
-            response_text=full_response_text,
-            is_online=self.net_mgr.is_online(),
-            web_used=bool(web_context),
-            rag_used=bool(rag_context),
-            tool_used=False,
-        )
-        if not verif.is_reliable():
-            logger.warning("Response verification issue detected: %s", verif.issues)
+        try:
+            verif = ResponseVerifier.verify_response(
+                query=clean_q,
+                response_text=full_response_text,
+                is_online=self.net_mgr.is_online(),
+                web_used=bool(web_context),
+                rag_used=bool(rag_context),
+                tool_used=False,
+            )
+            if not verif.is_reliable():
+                logger.warning("Response verification issue detected: %s", verif.issues)
+        except Exception as e:
+            logger.debug("Response verification skipped after error: %s", e)
 
         # Record assistant answer in short-term memory
         self.memory_mgr.add_turn("assistant", full_response_text)

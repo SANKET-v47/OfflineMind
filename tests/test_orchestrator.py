@@ -192,6 +192,7 @@ def test_orchestrator_greeting_fast_path(tmp_path):
     mock_provider.stream_generate.assert_not_called()
 
 
+<<<<<<< Updated upstream
 def test_orchestrator_http_202_graceful_fallback_and_web_toggle(tmp_path):
     from offlinemind.web.search import DuckDuckGoSearchProvider
 
@@ -331,3 +332,82 @@ def test_orchestrator_attached_doc_summary_and_empty_identity_honesty(tmp_path):
     assert "SQLite RAG vectors" in captured_prompts[-1]
     assert "brief.txt" in att_reply
     orch.net_mgr.stop()
+=======
+def test_orchestrator_calculator_extended_nl_phrases_and_errors(tmp_path):
+    orch = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_math2.jsonl"),
+        enable_background_harvester=False,
+    )
+    assert "12.0" in "".join(orch.process_query_stream("can you compute sqrt(144) for me?"))
+    assert "60" in "".join(orch.process_query_stream("please compute 15 * 4 please"))
+    err_reply = "".join(orch.process_query_stream("calculate 10 / 0"))
+    assert "Calculation Error" in err_reply
+
+
+def test_orchestrator_expired_and_callback_exception_stop_execution(tmp_path):
+    import time
+
+    victim = tmp_path / "protected.txt"
+    victim.write_text("do not lose", encoding="utf-8")
+
+    # 1. Expired single-use token stops execution cleanly
+    tm_exp = ToolManager(audit_log_path=tmp_path / "audit_exp.jsonl", approval_ttl_sec=0.01)
+    orch_exp = AssistantOrchestrator(
+        internet_manager=InternetManager(check_interval=0.1, probe_timeout=0.1),
+        memory_manager=MemoryManager(tmp_path / "mem1"),
+        tool_manager=tm_exp,
+        enable_background_harvester=False,
+    )
+
+    def _delayed_approve(_prompt):
+        time.sleep(0.05)
+        return True
+
+    exp_reply = "".join(orch_exp.process_query_stream(f"delete file {victim}", confirmation_callback=_delayed_approve))
+    assert "expired" in exp_reply.lower()
+    assert victim.exists()
+
+    # 2. Exception in confirmation_callback fails closed and cancels pending token
+    def _boom(_prompt):
+        raise RuntimeError("UI approval dialog crashed")
+
+    cb_err_reply = "".join(orch_exp.process_query_stream(f'write "bad" to file {victim}', confirmation_callback=_boom))
+    assert "callback failed" in cb_err_reply.lower()
+    assert victim.read_text(encoding="utf-8") == "do not lose"
+
+
+def test_orchestrator_error_resilience_without_crash(tmp_path):
+    mock_provider = MagicMock()
+    mock_provider.is_available.return_value = True
+    mock_provider.stream_generate.side_effect = RuntimeError("Ollama socket dropped")
+    model_mgr = MagicMock()
+    model_mgr.active_provider = mock_provider
+
+    bad_vs = MagicMock()
+    bad_vs.search_ranked.side_effect = RuntimeError("Vector DB locked")
+    bad_ke = MagicMock()
+    bad_ke.search.side_effect = RuntimeError("SQLite error")
+    bad_search = MagicMock()
+    bad_search.search.side_effect = RuntimeError("Network error")
+
+    net_mgr = InternetManager(check_interval=0.1, probe_timeout=0.1)
+    orch = AssistantOrchestrator(
+        model_manager=model_mgr,
+        internet_manager=net_mgr,
+        search_provider=bad_search,
+        vector_store=bad_vs,
+        memory_manager=MemoryManager(tmp_path / "mem"),
+        tool_manager=ToolManager(audit_log_path=tmp_path / "audit_err.jsonl"),
+        knowledge_engine=bad_ke,
+        web_search_enabled=True,
+        enable_background_harvester=False,
+    )
+
+    with patch.object(net_mgr, "is_online", return_value=True):
+        reply = "".join(orch.process_query_stream("Check my attached document for latest AI news today"))
+    assert "Model connection error" in reply
+    assert len(orch.memory_mgr.get_conversation_context()) == 2
+    net_mgr.stop()
+>>>>>>> Stashed changes
