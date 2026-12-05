@@ -142,8 +142,9 @@ python run_cli.py add-fact "User" "advisor" "Dr. Elena Rostova" --priority 85
 # Launch interactive shell
 python run_cli.py
 ```
-<img width="750" height="500" alt="{5FDB1133-E53E-4EFC-A49D-9893C62513CA}" src="https://github.com/user-attachments/assets/89be3084-b6af-4950-a1c0-723b67a0d606" />
-<img width="750" height="500" alt="{1F51526B-01CD-436E-A272-E57C07909DD0}" src="https://github.com/user-attachments/assets/8589e527-572e-41ae-8a15-8cb967b1e90b" />
+<img width="500" height="300" alt="{5FDB1133-E53E-4EFC-A49D-9893C62513CA}" src="https://github.com/user-attachments/assets/89be3084-b6af-4950-a1c0-723b67a0d606" />
+<img width="500" height="300" alt="{885CE9E9-B012-418D-BEB8-A6C193DDDB3C}" src="https://github.com/user-attachments/assets/7548f2f0-059c-4f78-a828-776d9b2c1384" />
+<img width="500" height="300" alt="{1F51526B-01CD-436E-A272-E57C07909DD0}" src="https://github.com/user-attachments/assets/8589e527-572e-41ae-8a15-8cb967b1e90b" />
 
 ### 3. Standalone Mock Server
 Run the mock trusted authority server for offline testing or demonstrations:
