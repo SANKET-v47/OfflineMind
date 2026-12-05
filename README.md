@@ -119,6 +119,7 @@ python run_gui.py
 ```
 - **Live Status Badges**: Shows real-time network state (`[🟢 ONLINE]` vs `[🔴 OFFLINE]`), inference engine (`[⚡ Ollama]` vs `[🔍 Extractive Local]`), and fact count.
 - **Controls**: One-click `🔄 Sync Now`, `🌐 Toggle Simulated Offline`, `📜 Version History`, and `⚖️ Review Queue`.
+<img width="1535" height="952" alt="{885CE9E9-B012-418D-BEB8-A6C193DDDB3C}" src="https://github.com/user-attachments/assets/7548f2f0-059c-4f78-a828-776d9b2c1384" />
 
 ### 2. Command-Line Interface (CLI)
 Ask questions, manage knowledge, and inspect audit logs directly from the terminal:
